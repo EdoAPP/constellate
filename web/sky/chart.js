@@ -306,12 +306,16 @@ export function paintFrame(ctx, view, sky, theme, options = {}) {
  * @property {{ x: number, y: number, w: number, h: number }} box  bounds in CSS px
  */
 
-const ARC_RADIUS = 0.875;
-const RADIAL_START = 0.828;
-const RADIAL_END = 0.938;
+const ARC_RADIUS = 0.877;
+/** Names too long for their own arc alternate between these two lanes, so each can borrow its neighbours' arc. */
+const LANES = [0.902, 0.852];
+const RADIAL_START = 0.826;
+const RADIAL_END = 0.942;
+const PAD = (0.6 * Math.PI) / 180;
 
 /**
- * Fits each constellation's name along its arc of the rim band, or radially when the sector is too narrow.
+ * Fits each constellation's name along its arc of the rim band. Names that do not fit their own arc take one of two
+ * staggered lanes and may spread over neighbours with short names; failing that, they run radially.
  * @param {CanvasRenderingContext2D} ctx  for measuring only
  * @param {SkyMap} sky
  * @param {View} view
@@ -321,38 +325,81 @@ const RADIAL_END = 0.938;
 export function layoutLabels(ctx, sky, view, theme) {
   const k = Math.min(1.6, Math.max(0.8, view.scale));
   const minSize = 7.5 * k;
+  const ring = sky.constellations.filter((c) => c.span > 0 && c.label);
+  const preferred = ring.map((c) => Math.min(13.5 * k, Math.max(minSize, (7.6 + 1.75 * Math.log10(1 + c.files)) * k)));
+  const names = ring.map((c) => c.label.toUpperCase());
+  /** @type {(Label | null)[]} */
+  const wide = ring.map((c, i) => {
+    const room = Math.max(0, c.span - 2 * PAD) * ARC_RADIUS * view.R;
+    for (let size = preferred[i]; size >= minSize - 1e-9; size -= 0.5) {
+      const fit = fitText(ctx, names[i], size, theme, room);
+      if (fit.whole) return makeLabel(c, fit, 'arc', size, ARC_RADIUS);
+    }
+    return null;
+  });
+
+  const lane = ring.map(() => 0);
+  let run = 0;
+  for (let i = 0; i < ring.length; i++) {
+    if (wide[i]) run = 0;
+    else lane[i] = run++ % 2;
+  }
+
   /** @type {Label[]} */
   const labels = [];
-  for (const c of sky.constellations) {
-    if (c.span === 0 || !c.label) continue;
-    const name = c.label.toUpperCase();
-    const preferred = Math.min(13.5 * k, Math.max(minSize, (7.6 + 1.75 * Math.log10(1 + c.files)) * k));
-
-    /** @type {Label | null} */
-    let arc = null;
-    const arcRoom = Math.max(0, c.span - (1.2 * Math.PI) / 180) * ARC_RADIUS * view.R;
-    for (let size = preferred; size >= minSize - 1e-9; size -= 0.5) {
-      const fit = fitText(ctx, name, size, theme, arcRoom);
-      if (fit.whole || size - 0.5 < minSize - 1e-9) {
-        arc = { id: c.id, text: fit.text, whole: fit.whole, mode: 'arc', size, tracking: fit.tracking, advances: fit.advances, width: fit.width, angle: c.angle, radius: ARC_RADIUS, box: { x: 0, y: 0, w: 0, h: 0 } };
-        break;
-      }
+  for (let i = 0; i < ring.length; i++) {
+    const c = ring[i];
+    let best = wide[i];
+    if (!best) {
+      // Room on each side: up to the edge of a sector with a name of its own, or halfway to the next name in this lane.
+      const roomOn = (/** @type {1 | -1} */ step) => {
+        for (let j = (i + step + ring.length) % ring.length, hops = 0; hops < ring.length - 1; j = (j + step + ring.length) % ring.length, hops++) {
+          const gap = Math.abs(angleBetween(c.angle, ring[j].angle));
+          if (wide[j]) return gap - ring[j].span / 2 - PAD;
+          if (lane[j] === lane[i]) return gap / 2 - PAD;
+        }
+        return Math.PI;
+      };
+      const half = Math.max(c.span / 2 - PAD, Math.min(roomOn(1), roomOn(-1)));
+      const radius = LANES[lane[i]];
+      const size = Math.max(6.5 * k, Math.min(preferred[i], 8.5 * k));
+      const arc = makeLabel(c, fitText(ctx, names[i], size, theme, 2 * half * radius * view.R), 'arc', size, radius);
+      /** @type {Label | null} */
+      let radial = null;
+      const across = c.span * RADIAL_START * view.R;
+      const radialSize = Math.min(size, across * 0.8);
+      if (radialSize >= 6.5 * k) radial = makeLabel(c, fitText(ctx, names[i], radialSize, theme, (RADIAL_END - RADIAL_START) * view.R), 'radial', radialSize, RADIAL_START);
+      const shown = (/** @type {Label | null} */ l) => (l ? (l.whole ? 1000 : l.text.length - 1) : -1);
+      best = shown(radial) > shown(arc) ? radial : arc;
     }
-    /** @type {Label | null} */
-    let radial = null;
-    const across = c.span * RADIAL_START * view.R;
-    const radialSize = Math.min(preferred, 9 * k, across * 0.8);
-    if (radialSize >= 6.5 * k) {
-      const fit = fitText(ctx, name, radialSize, theme, (RADIAL_END - RADIAL_START) * view.R);
-      radial = { id: c.id, text: fit.text, whole: fit.whole, mode: 'radial', size: radialSize, tracking: fit.tracking, advances: fit.advances, width: fit.width, angle: c.angle, radius: RADIAL_START, box: { x: 0, y: 0, w: 0, h: 0 } };
-    }
-    const shown = (/** @type {Label | null} */ l) => (l ? (l.whole ? 1000 : l.text.length - 1) : -1);
-    const best = arc && (arc.whole || shown(arc) >= shown(radial)) ? arc : radial;
     if (!best || (!best.whole && best.text.length < 4)) continue;
     best.box = labelBox(best, view);
     labels.push(best);
   }
   return labels;
+}
+
+/**
+ * @param {Constellation} c
+ * @param {{ text: string, whole: boolean, tracking: number, advances: number[], width: number }} fit
+ * @param {'arc' | 'radial'} mode
+ * @param {number} size
+ * @param {number} radius
+ * @returns {Label}
+ */
+function makeLabel(c, fit, mode, size, radius) {
+  return { id: c.id, text: fit.text, whole: fit.whole, mode, size, tracking: fit.tracking, advances: fit.advances, width: fit.width, angle: c.angle, radius, box: { x: 0, y: 0, w: 0, h: 0 } };
+}
+
+/**
+ * @param {number} a
+ * @param {number} b
+ */
+function angleBetween(a, b) {
+  let d = (b - a) % (2 * Math.PI);
+  if (d > Math.PI) d -= 2 * Math.PI;
+  if (d < -Math.PI) d += 2 * Math.PI;
+  return d;
 }
 
 /**

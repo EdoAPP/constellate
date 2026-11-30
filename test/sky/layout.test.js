@@ -55,7 +55,7 @@ for (const [name, make] of /** @type {const} */ ([['demo', demoHistory], ['lopsi
           const q = layout.dirFiles[j];
           if (p !== q) nearest = Math.min(nearest, Math.hypot(layout.x[p] - layout.x[q], layout.y[p] - layout.y[q]));
         }
-        assert.ok(nearest > 0.25 * layout.cell[p], `${history.files[p].path} has room (${nearest} vs cell ${layout.cell[p]})`);
+        assert.ok(nearest > 0.15 * layout.cell[p], `${history.files[p].path} has room (${nearest} vs cell ${layout.cell[p]})`);
       }
     }
   });

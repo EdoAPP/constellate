@@ -231,7 +231,7 @@ export function mountSky({ canvas, hud, history, player }) {
 
   /** @type {SkyHandle} */
   const handle = {
-    postcard: (options = {}) => renderPostcard({ history, sky, layout, model, scene, theme, time: player.time, ...options }),
+    postcard: (options = {}) => renderPostcard({ history, sky, layout, model, scene, theme, ...options }),
     destroy: () => {
       player.removeEventListener('frame', onFrame);
       player.removeEventListener('commit', onCommit);

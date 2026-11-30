@@ -33,7 +33,9 @@ const JITTER = 0.5;
 const MIN_SHARE = 0.04;
 const MIN_SPACING = 2e-4;
 const MAX_STEPS = 600;
-const SHAPE = 2.6;
+const SHAPE = 2.2;
+/** How far, in chart radii, the flow can push a star. */
+const WARP = 0.022;
 const HEX = Math.sqrt(3) / 2;
 
 /**
@@ -135,10 +137,38 @@ export function layoutSky(history, sky) {
     }
     const inset = Math.min(c.span * 0.08, 0.6 * (Math.PI / 180));
     const root = buildTree(c.key, ids, files);
-    partition(root, { mid: c.angle, half: c.span / 2 - inset, r0: RADII.inner, r1: RADII.outer, disk: false }, 0, c.key, placeLeaf);
+    const sector = { mid: c.angle, half: c.span / 2 - inset, r0: RADII.inner, r1: RADII.outer, disk: false };
+    partition(root, sector, 0, c.key, placeLeaf);
+    warp(ids, sector, hash32(c.key), x, y);
   }
 
   return { x, y, cell, order, dirs, dirOf, dirStart, dirFiles };
+}
+
+/**
+ * Bends a sector's stars along a smooth, seeded flow, so the straight cuts between directories become winding dark
+ * lanes instead of a grid. The bend fades out towards the sector's edges, so no star leaves it.
+ * @param {number[]} ids
+ * @param {Region} sector
+ * @param {number} seed
+ * @param {Float32Array} x
+ * @param {Float32Array} y
+ */
+function warp(ids, sector, seed, x, y) {
+  const random = rng(seed);
+  const p = Array.from({ length: 4 }, () => random() * Math.PI * 2);
+  const f = Array.from({ length: 4 }, () => 8 + random() * 7);
+  for (const id of ids) {
+    const px = x[id];
+    const py = y[id];
+    const r = Math.hypot(px, py);
+    const room = Math.min((sector.half - Math.abs(wrapAngle(Math.atan2(py, px) - sector.mid))) * r, r - sector.r0, sector.r1 - r);
+    const taper = Math.max(0, Math.min(1, room / (2.5 * WARP)));
+    if (taper === 0) continue;
+    const k = (WARP * taper) / 1.6;
+    x[id] = px + k * (Math.sin(f[0] * py + p[0]) + 0.6 * Math.sin(f[1] * (px + 0.6 * py) + p[1]));
+    y[id] = py + k * (Math.sin(f[2] * px + p[2]) + 0.6 * Math.sin(f[3] * (py - 0.5 * px) + p[3]));
+  }
 }
 
 /**

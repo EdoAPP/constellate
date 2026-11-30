@@ -4,7 +4,7 @@
 // already in flight. Positions are chart coordinates (unit disk, y up).
 
 export const MAX_COMETS = 40;
-export const SPARKS_PER_COMET = 24;
+export const SPARKS_PER_COMET = 16;
 /** A commit touching this many files sends a shockwave across its sectors instead of sparks. */
 export const BIG_COMMIT = 30;
 export const WAVE_SECONDS = 1.15;

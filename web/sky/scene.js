@@ -21,11 +21,23 @@ const BIRTH = 1.1;
 const DEATH = 1.5;
 const GLIDE = 1.4;
 const FLARE = 1.6;
-const HEAT_TAU = 3.2;
+const HEAT_TAU = 2.2;
+const DIR_HEAT_TAU = 2.8;
 const EDGE_FADE = 1.2;
 const HOME_TAU = 2.4;
 const TWINKLE = 0.17;
 const NEVER = -1e9;
+/** The brightest this many stars are drawn every frame, twinkling; fainter quiet ones come from a cached layer. */
+const LIVE_COUNT = 1200;
+/** A star this hot, or flared this recently (seconds), is drawn live rather than from the cache. */
+const ACTIVE_HEAT = 0.2;
+const FLARE_ACTIVE = 0.9;
+/** Per-frame caps on the extra sprites, so a storm of commits costs a bounded amount. */
+const FLARE_BUDGET = 600;
+const FLARE_GLOW_MIN = 0.08;
+const RING_BUDGET = 300;
+/** While the sky changes, the cached layer is redrawn at most this often (seconds). */
+const CACHE_EVERY = 0.25;
 const TAIL = 18;
 /** [half-width in px at scale 1, alpha] of the comet tail's soft and bright layers */
 const COMET_TAIL = [[7, 0.18], [2.2, 0.8]];
@@ -84,7 +96,6 @@ export class Scene {
     this.pendingAmp = new Float32Array(n);
     this.drawX = new Float32Array(n);
     this.drawY = new Float32Array(n);
-    this.glowAmount = new Float32Array(n);
     this.flareNow = new Float32Array(n);
     this.glows = new Int32Array(n);
     this.rings = new Int32Array(n);
@@ -102,6 +113,33 @@ export class Scene {
     this.edgeBorn = new Float64Array(dirs * MAX_EDGES);
     this.edgeCount = new Int32Array(dirs);
     this.edgeScratch = new Int32Array(MAX_EDGES * 2);
+    this.dirHeat = new Float32Array(dirs);
+    this.dirX = new Float32Array(dirs);
+    this.dirY = new Float32Array(dirs);
+    this.dirSpread = new Float32Array(dirs);
+    this.dirFamily = new Uint8Array(dirs);
+    for (let d = 0; d < dirs; d++) {
+      const start = layout.dirStart[d];
+      const end = layout.dirStart[d + 1];
+      let mx = 0;
+      let my = 0;
+      const families = new Int32Array(FAMILY_COUNT);
+      for (let k = start; k < end; k++) {
+        const f = layout.dirFiles[k];
+        mx += layout.x[f];
+        my += layout.y[f];
+        families[(this.row[f] / SHADES) | 0]++;
+      }
+      mx /= end - start;
+      my /= end - start;
+      let spread = 0;
+      for (let k = start; k < end; k++) spread += (layout.x[layout.dirFiles[k]] - mx) ** 2 + (layout.y[layout.dirFiles[k]] - my) ** 2;
+      this.dirX[d] = mx;
+      this.dirY[d] = my;
+      this.dirSpread[d] = Math.sqrt(spread / (end - start));
+      this.dirFamily[d] = families.indexOf(Math.max(...families));
+    }
+    this.magBins = new Int32Array(128);
     this.bornScratch = new Float64Array(MAX_EDGES);
 
     const authors = history.authors.length;
@@ -143,6 +181,16 @@ export class Scene {
     this.asterismDim = css(theme.parchment, 0.08);
     this.asterismLit = css(mix(theme.parchment, theme.gold, 0.5), 0.55);
 
+    this.cache = document.createElement('canvas');
+    this.cacheCtx = /** @type {CanvasRenderingContext2D} */ (this.cache.getContext('2d'));
+    this.cacheX = 0;
+    this.cacheY = 0;
+    this.cacheSize = 1;
+    this.inCache = new Uint8Array(n);
+    this.cacheDirty = true;
+    this.cacheBuilt = -Infinity;
+    this.cacheHighlight = -2;
+
     /** @type {View} */
     this.view = { width: 1, height: 1, cx: 0, cy: 0, R: 1, scale: 1 };
     this.dpr = 1;
@@ -173,6 +221,13 @@ export class Scene {
       this.sy[i] = view.cy - y[i] * view.R;
       this.baseR[i] = Math.min(1.6 * k, Math.max(0.45 * k, cell[i] * view.R * 0.24));
     }
+    this.cacheSize = Math.ceil(view.R * 2 * (RADII.field + 0.03));
+    this.cacheX = Math.floor(view.cx - this.cacheSize / 2);
+    this.cacheY = Math.floor(view.cy - this.cacheSize / 2);
+    this.cache.width = Math.max(1, Math.round(this.cacheSize * dpr));
+    this.cache.height = this.cache.width;
+    this.invalidate();
+
     const size = 24;
     const cols = Math.max(1, Math.ceil(view.width / size));
     const rows = Math.max(1, Math.ceil(view.height / size));
@@ -190,8 +245,15 @@ export class Scene {
     this.grid = { cols, rows, size, start, items };
   }
 
+  /** Rebuilds the layer of quiet stars on the next frame. */
+  invalidate() {
+    this.cacheDirty = true;
+    this.cacheBuilt = -Infinity;
+  }
+
   /** Shows the model's state as it stands, with no animation: after mount and every seek. */
   sync() {
+    this.invalidate();
     const m = this.model;
     this.flights.clear();
     this.shownIn.fill(0);
@@ -206,6 +268,7 @@ export class Scene {
     this.glideT.fill(NEVER);
     this.flareT.fill(NEVER);
     this.heat.fill(0);
+    this.dirHeat.fill(0);
     this.pendingGlide.fill(-1);
     this.pendingAmp.fill(0);
     this.labelFlash.fill(0);
@@ -264,6 +327,8 @@ export class Scene {
     const decay = Math.exp(-dt / HEAT_TAU);
     const heat = this.heat;
     for (let i = 0; i < this.n; i++) if (heat[i] > 0) heat[i] = heat[i] < 0.004 ? 0 : heat[i] * decay;
+    const dirDecay = Math.exp(-dt / DIR_HEAT_TAU);
+    for (let d = 0; d < this.dirHeat.length; d++) if (this.dirHeat[d] > 0) this.dirHeat[d] = this.dirHeat[d] < 0.01 ? 0 : this.dirHeat[d] * dirDecay;
     for (let k = 0; k < this.dirtyCount; k++) {
       const d = this.dirtyList[k];
       this.dirDirty[d] = 0;
@@ -301,14 +366,18 @@ export class Scene {
     this.flareAmp[f] = Math.max(0.5, this.pendingAmp[f]);
     this.pendingAmp[f] = 0;
     this.heat[f] = Math.min(3, this.heat[f] + 0.75);
+    const d = this.layout.dirOf[f];
+    this.dirHeat[d] = Math.min(5, this.dirHeat[d] + 0.35);
+    this.cacheDirty = true;
     this.weight[f] = m.churn(f);
     this.mag[f] = this.magnitude(f, this.weight[f]);
-    this.dirty(this.layout.dirOf[f]);
+    this.dirty(d);
     this.labelFlash[m.constellationOfFile[f]] = 1;
   }
 
   /** @param {number} f */
   show(f) {
+    this.cacheDirty = true;
     this.shown[f] = 1;
     this.shownIn[this.model.constellationOfFile[f]]++;
     this.dirty(this.layout.dirOf[f]);
@@ -316,6 +385,7 @@ export class Scene {
 
   /** @param {number} f */
   hide(f) {
+    this.cacheDirty = true;
     this.shown[f] = 0;
     this.shownIn[this.model.constellationOfFile[f]]--;
     this.dirty(this.layout.dirOf[f]);
@@ -459,6 +529,15 @@ export class Scene {
   }
 
   /**
+   * Whether star i is changing (so it cannot come from the cached layer).
+   * @param {number} i
+   */
+  active(i) {
+    const now = this.now;
+    return now - this.glideT[i] < GLIDE || now - this.birthT[i] < BIRTH || this.heat[i] > ACTIVE_HEAT || now - this.flareT[i] < FLARE_ACTIVE;
+  }
+
+  /**
    * @param {CanvasRenderingContext2D} ctx
    * @param {number} time
    * @param {number} highlight
@@ -473,18 +552,39 @@ export class Scene {
     const colX = atlas.sx;
     const rowY = atlas.sy;
     const R = this.view.R;
+    const scale = this.view.scale;
     let glows = 0;
     let rings = 0;
     let fading = 0;
+    if (highlight !== this.cacheHighlight || (this.cacheDirty && now - this.cacheBuilt > CACHE_EVERY)) this.buildCache(highlight);
     ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 1;
+    ctx.drawImage(this.cache, this.cacheX, this.cacheY, this.cacheSize, this.cacheSize);
+
+    // Busy directories glow as a whole.
+    const fx = this.fx;
+    const { dirHeat, dirX, dirY, dirSpread, dirFamily } = this;
+    for (let d = 0; d < dirHeat.length; d++) {
+      const h = dirHeat[d];
+      if (h < 0.05) continue;
+      ctx.globalAlpha = Math.min(0.5, 0.1 * h);
+      fx.draw(ctx, 0, dirFamily[d], this.view.cx + dirX[d] * R, this.view.cy - dirY[d] * R, (dirSpread[d] * R * 3 + 16 * scale) * (1 + 0.12 * Math.min(h, 4)), dpr);
+    }
+
+    const inCache = this.inCache;
     for (let i = 0; i < n; i++) {
       if (!shown[i]) {
         if (now - deathT[i] < DEATH || (m.diedAt[i] >= 0 && !m.alive[i] && time - m.diedAt[i] < this.ashSeconds)) this.fading[fading++] = i;
         continue;
       }
+      const gt = now - glideT[i];
+      if (inCache[i] && !this.active(i)) {
+        drawX[i] = sx[i];
+        drawY[i] = sy[i];
+        continue;
+      }
       let x = sx[i];
       let y = sy[i];
-      const gt = now - glideT[i];
       if (gt < GLIDE) {
         const from = this.glideFrom[i];
         const e = easeInOut(gt / GLIDE);
@@ -508,17 +608,16 @@ export class Scene {
       const bt = now - birthT[i];
       if (bt < BIRTH) {
         radius *= 0.3 + 0.7 * easeOutBack(Math.min(1, bt / (BIRTH * 0.6)));
-        this.rings[rings++] = i;
+        if (rings < RING_BUDGET) this.rings[rings++] = i;
       }
       const h = heat[i];
       const ft = now - flareT[i];
       const fl = ft < FLARE ? flareAmp[i] * Math.exp(-ft * 3.2) : 0;
-      if (h > 0.03 || fl > 0.02) {
-        this.glowAmount[i] = h;
+      alpha += 0.3 * h + fl;
+      radius *= 1 + 0.15 * h + 0.5 * fl;
+      if (fl > FLARE_GLOW_MIN && glows < FLARE_BUDGET) {
         this.flareNow[i] = fl;
         this.glows[glows++] = i;
-        alpha += 0.35 * h + fl;
-        radius *= 1 + 0.22 * h + 0.5 * fl;
       }
       if (highlight >= 0) alpha *= cof[i] === highlight ? 1.5 : 0.4;
       const size = radius * 8;
@@ -529,19 +628,18 @@ export class Scene {
       ctx.drawImage(image, colX[k], rowY[row[i]], s, s, x - size / 2, y - size / 2, size, size);
     }
 
-    // Heat, flares and diffraction spikes.
-    const fx = this.fx;
+    // Flares and diffraction spikes.
     for (let k = 0; k < glows; k++) {
       const i = this.glows[k];
-      const h = this.glowAmount[i];
       const fl = this.flareNow[i];
       const family = (row[i] / SHADES) | 0;
       const r = baseR[i] * (0.7 + 2.2 * mag[i]);
-      ctx.globalAlpha = Math.min(1, 0.16 * h + 0.6 * fl) * (highlight >= 0 && cof[i] !== highlight ? 0.4 : 1);
-      fx.draw(ctx, 0, family, drawX[i], drawY[i], r * (12 + 8 * h) + 30 * fl * this.view.scale, dpr);
-      if (fl > 0.4) {
-        ctx.globalAlpha = Math.min(1, (fl - 0.4) * 0.9);
-        fx.draw(ctx, 2, family, drawX[i], drawY[i], (14 + 40 * (fl - 0.4)) * this.view.scale + r * 6, dpr);
+      const dim = highlight >= 0 && cof[i] !== highlight ? 0.4 : 1;
+      ctx.globalAlpha = Math.min(1, 0.65 * fl) * dim;
+      fx.draw(ctx, 0, family, drawX[i], drawY[i], r * 12 + 30 * fl * scale, dpr);
+      if (fl > 0.45) {
+        ctx.globalAlpha = Math.min(1, (fl - 0.45) * 0.9) * dim;
+        fx.draw(ctx, 2, family, drawX[i], drawY[i], (14 + 40 * (fl - 0.45)) * scale + r * 6, dpr);
       }
     }
     // Birth rings.
@@ -549,7 +647,7 @@ export class Scene {
       const i = this.rings[k];
       const t = (now - birthT[i]) / BIRTH;
       ctx.globalAlpha = (1 - t) * (1 - t) * 0.75;
-      fx.draw(ctx, 1, FX_GOLD, drawX[i], drawY[i], (5 + 34 * easeOut(t)) * this.view.scale, dpr);
+      fx.draw(ctx, 1, FX_GOLD, drawX[i], drawY[i], (5 + 34 * easeOut(t)) * scale, dpr);
     }
     // Dying stars turn to ember and shrink; then a faint ash mark lingers.
     for (let k = 0; k < fading; k++) {
@@ -569,6 +667,124 @@ export class Scene {
       }
     }
     ctx.globalAlpha = 1;
+  }
+
+  /**
+   * Draws the quiet stars below the brightest LIVE_COUNT into a layer once, so each frame only draws the bright ones,
+   * which twinkle, and whatever is being born, flaring or gliding.
+   * @param {number} highlight
+   */
+  buildCache(highlight) {
+    const { n, sx, sy, baseR, mag, shown, row, dpr, cacheCtx: ctx } = this;
+    const cof = this.model.constellationOfFile;
+    this.cacheDirty = false;
+    this.cacheBuilt = this.now;
+    this.cacheHighlight = highlight;
+
+    const bins = this.magBins;
+    bins.fill(0);
+    for (let i = 0; i < n; i++) if (shown[i]) bins[Math.min(bins.length - 1, (mag[i] * bins.length) | 0)]++;
+    let above = 0;
+    let live = bins.length;
+    while (live > 0 && above + bins[live - 1] <= LIVE_COUNT) above += bins[--live];
+    const liveMag = live / bins.length;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.cache.width, this.cache.height);
+    ctx.setTransform(dpr, 0, 0, dpr, -this.cacheX * dpr, -this.cacheY * dpr);
+    ctx.globalCompositeOperation = 'lighter';
+    const atlas = this.stars;
+    const sizes = atlas.sizes;
+    for (let i = 0; i < n; i++) {
+      const quiet = shown[i] && mag[i] < liveMag && !this.active(i);
+      this.inCache[i] = quiet ? 1 : 0;
+      if (!quiet) continue;
+      const b = mag[i];
+      const size = baseR[i] * (0.7 + 2.2 * b) * 8;
+      const device = size * dpr;
+      const k = device <= sizes[0] ? 0 : device <= sizes[1] ? 1 : device <= sizes[2] ? 2 : 3;
+      const alpha = (0.2 + 0.8 * b) * (highlight < 0 ? 1 : cof[i] === highlight ? 1.5 : 0.4);
+      ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+      ctx.drawImage(atlas.canvas, atlas.sx[k], atlas.sy[row[i]], sizes[k], sizes[k], sx[i] - size / 2, sy[i] - size / 2, size, size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * The sky as it stands, held still: asterisms, stars and author homes, for any view (the postcard).
+   * @param {CanvasRenderingContext2D} ctx  drawing in device pixels
+   * @param {View} view
+   */
+  paintStill(ctx, view) {
+    const { x, y, cell } = this.layout;
+    const { edges, edgeCount, shown, mag, row } = this;
+    const { cx, cy, R } = view;
+    const k = Math.min(2.6, Math.max(0.7, view.scale));
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = css(this.theme.parchment, 0.26);
+    ctx.lineWidth = Math.max(0.8, 0.75 * view.scale);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let d = 0; d < edgeCount.length; d++) {
+      for (let e = 0; e < edgeCount[d]; e++) {
+        const a = edges[2 * (d * MAX_EDGES + e)];
+        const b = edges[2 * (d * MAX_EDGES + e) + 1];
+        ctx.moveTo(cx + x[a] * R, cy - y[a] * R);
+        ctx.lineTo(cx + x[b] * R, cy - y[b] * R);
+      }
+    }
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < this.n; i++) {
+      if (!shown[i]) continue;
+      const base = Math.min(1.6 * k, Math.max(0.45 * k, cell[i] * R * 0.24));
+      const radius = base * (0.7 + 2.2 * mag[i]);
+      ctx.globalAlpha = Math.min(1, 0.24 + 0.8 * mag[i]);
+      this.stars.draw(ctx, 0, row[i], cx + x[i] * R, cy - y[i] * R, radius * 8, 1);
+    }
+    for (let a = 0; a < this.homeAngle.length; a++) {
+      if (this.model.authorCommits[a] === 0) continue;
+      const hx = cx + Math.cos(this.homeAngle[a]) * this.homeRadius[a] * R;
+      const hy = cy - Math.sin(this.homeAngle[a]) * this.homeRadius[a] * R;
+      ctx.globalAlpha = 0.45;
+      this.authorSprites.draw(ctx, 0, this.authorRow[a], hx, hy, 18 * view.scale, 1);
+      ctx.globalAlpha = 0.6;
+      this.authorSprites.draw(ctx, 2, this.authorRow[a], hx, hy, 16 * view.scale, 1);
+      ctx.globalAlpha = 1;
+      this.authorSprites.draw(ctx, 1, this.authorRow[a], hx, hy, 10 * view.scale, 1);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  /**
+   * A small comet in an author's colour, for legends: head at (x, y), tail trailing to the left.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} author
+   * @param {number} x
+   * @param {number} y
+   * @param {number} length
+   */
+  paintComet(ctx, author, x, y, length) {
+    const row = this.authorRow[author];
+    ctx.globalCompositeOperation = 'lighter';
+    const gradient = ctx.createLinearGradient(x, y, x - length, y);
+    gradient.addColorStop(0, this.tailCss[row]);
+    gradient.addColorStop(1, this.tailEndCss[row]);
+    ctx.fillStyle = gradient;
+    const w = length * 0.07;
+    ctx.beginPath();
+    ctx.moveTo(x, y - w);
+    ctx.quadraticCurveTo(x - length * 0.5, y - w * 0.6, x - length, y);
+    ctx.quadraticCurveTo(x - length * 0.5, y + w * 0.6, x, y + w);
+    ctx.closePath();
+    ctx.globalAlpha = 0.85;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    this.authorSprites.draw(ctx, 0, row, x, y, length * 0.55, 1);
+    this.authorSprites.draw(ctx, 1, row, x, y, length * 0.28, 1);
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   /** @param {CanvasRenderingContext2D} ctx */
@@ -683,10 +899,10 @@ export class Scene {
       const x0 = flights.sparkX0[s];
       const y0 = flights.sparkY0[s];
       const row = this.authorRow[flights.sparkAuthor[s]];
-      for (let k = 4; k >= 0; k--) {
-        const e = easeOut(Math.max(0, t - k * 0.045));
-        ctx.globalAlpha = k === 0 ? 1 : 0.55 - k * 0.1;
-        sprites.draw(ctx, k === 0 ? 1 : 0, row, toX(x0 + (starX[f] - x0) * e), toY(y0 + (starY[f] - y0) * e), (k === 0 ? 9 : 7 - k) * scale, dpr);
+      for (let k = 2; k >= 0; k--) {
+        const e = easeOut(Math.max(0, t - k * 0.07));
+        ctx.globalAlpha = k === 0 ? 1 : 0.5 - k * 0.12;
+        sprites.draw(ctx, k === 0 ? 1 : 0, row, toX(x0 + (starX[f] - x0) * e), toY(y0 + (starY[f] - y0) * e), (k === 0 ? 9 : 8 - 2 * k) * scale, dpr);
       }
     }
     ctx.globalAlpha = 1;
