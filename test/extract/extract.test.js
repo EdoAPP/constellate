@@ -6,7 +6,7 @@ import { devNull, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { extractHistory } from '../../src/extract/index.js';
+import { extractHistories, extractHistory } from '../../src/extract/index.js';
 import { LOG_FORMAT, parseLog } from '../../src/extract/log.js';
 import { validateHistory } from '../../web/core/history.js';
 
@@ -68,7 +68,7 @@ async function makeHistory(t) {
 
   await put(newPath, contents.replace('eight', 'eight new') + 'nine\n');
   await put('relay.txt', 'back\n');
-  const readd = commit(longSubject, 3, { TEST_NAME: 'orbiter@example.test' });
+  const readd = commit(longSubject, 3, { TEST_NAME: 'orbiter@example.test', TEST_EMAIL: 'orbiter@example.test' });
   const empty = commit('Contact one@example.test', 2);
 
   git(['switch', '-q', '-c', 'side']);
@@ -203,6 +203,61 @@ test('CLI charts several repositories as one named sky', async (t) => {
   assert.deepEqual(validateHistory(history), []);
   assert.deepEqual(history.commits.map((/** @type {{ repo: number }} */ c) => c.repo), [0, 1]);
   assert.equal(history.repos.length, 2);
+});
+
+test('groups resolved emails and prefers capitalization, commit count and first appearance', async (t) => {
+  const { dir, put, commit } = await makeRepo(t);
+  await put('.mailmap', '<shared@example.test> <alias@example.test>\n');
+  const identities = [
+    ['quiet@example.test', 'alias@example.test'],
+    ['Beacon', 'shared@example.test'],
+    ['Star', 'SHARED@example.test'],
+    ['Comet', 'shared@example.test'],
+    ['quiet@example.test', 'alias@example.test'],
+    ['Comet', 'shared@example.test'],
+    ['Star', 'shared@example.test'],
+    ['quiet@example.test', 'alias@example.test'],
+    ['Else', 'else@example.test'],
+  ];
+  for (const [index, [name, email]] of identities.entries()) {
+    commit('Chart a star', index + 1, { TEST_NAME: name, TEST_EMAIL: email });
+  }
+  const history = await extractHistory(dir);
+  assert.equal(JSON.stringify(history).includes('@'), false);
+  assert.deepEqual(history.authors, [
+    { id: 0, name: 'Star', commits: 8, lines: 1 },
+    { id: 1, name: 'Else', commits: 1, lines: 0 },
+  ]);
+  assert.deepEqual(validateHistory(history), []);
+});
+
+test('CLI gives a transitive identity the same display name across repositories', async (t) => {
+  const left = await makeRepo(t);
+  const right = await makeRepo(t);
+  left.commit('Start left', 1, { TEST_NAME: 'Pine', TEST_EMAIL: 'orbit@example.test' });
+  right.commit('Start right', 2, { TEST_NAME: 'mica', TEST_EMAIL: 'ORBIT@example.test' });
+  right.commit('Add another alias', 3, { TEST_NAME: 'Tern', TEST_EMAIL: 'linked@example.test' });
+  right.commit('Connect an alias', 3, { TEST_NAME: 'mica', TEST_EMAIL: 'linked@example.test' });
+  left.commit('Use preferred spelling', 4, { TEST_NAME: 'Mica', TEST_EMAIL: 'personal@example.test' });
+  left.commit('Use preferred spelling again', 5, { TEST_NAME: 'Mica', TEST_EMAIL: 'personal@example.test' });
+  left.commit('Someone else', 6, { TEST_NAME: 'Fern', TEST_EMAIL: 'fern@example.test' });
+
+  const dirs = [left.dir, right.dir];
+  const histories = await extractHistories(dirs);
+  assert.deepEqual(histories.map(({ authors }) => authors.map(({ name }) => name)), [['Mica', 'Fern'], ['Mica']]);
+
+  const out = join(left.dir, '.cache', 'pair.json');
+  const result = spawnSync(process.execPath, [cli, ...dirs, '--out', out], { env: gitEnv, encoding: 'utf8' });
+  assert.equal(result.stdout.includes('@') || result.stderr.includes('@'), false);
+  assert.equal(result.status, 0, result.stderr);
+  const json = await readFile(out, 'utf8');
+  assert.equal(json.includes('@'), false);
+  const history = JSON.parse(json);
+  assert.deepEqual(history.authors, [
+    { id: 0, name: 'Mica', commits: 6, lines: 0 },
+    { id: 1, name: 'Fern', commits: 1, lines: 0 },
+  ]);
+  assert.deepEqual(validateHistory(history), []);
 });
 
 test('CLI reports an empty repository, a non-repository and a missing Git executable', async (t) => {

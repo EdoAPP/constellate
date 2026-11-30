@@ -1,9 +1,10 @@
 // @ts-check
 
-export const LOG_FORMAT = '%x00commit%x00%H%x00%ct%x00%aN%x00%s';
+// Read mailmap-resolved emails only in memory for identity grouping. Never write them to history or diagnostics.
+export const LOG_FORMAT = '%x00commit%x00%H%x00%ct%x00%aN%x00%aE%x00%s';
 
 /** @typedef {{ path: string, from?: string, status: string, add: number, del: number }} LogChange */
-/** @typedef {{ sha: string, at: number, name: string, subject: string, changes: LogChange[] }} LogCommit */
+/** @typedef {{ sha: string, at: number, name: string, email: string, subject: string, changes: LogChange[] }} LogCommit */
 
 /** @param {AsyncIterable<string>} chunks */
 async function* nulFields(chunks) {
@@ -35,6 +36,7 @@ export async function* parseLog(chunks) {
       const sha = await required();
       const at = Number(await required());
       const name = await required();
+      const email = await required();
       const subject = await required();
       /** @type {LogChange[]} */
       const changes = [];
@@ -65,7 +67,7 @@ export async function* parseLog(chunks) {
         change.del = del === '-' ? 0 : Number(del);
         field = await next();
       }
-      yield { sha, at, name, subject, changes };
+      yield { sha, at, name, email, subject, changes };
     }
   } finally {
     await fields.return(undefined);

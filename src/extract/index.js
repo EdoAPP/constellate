@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
 import { describePath, HISTORY_VERSION, SUBJECT_MAX } from '../../web/core/history.js';
 import { LOG_FORMAT, parseLog } from './log.js';
+import { resolvePeople } from './people.js';
 
 /** @typedef {import('../../web/core/history.js').RepoHistory} RepoHistory */
 /** @typedef {import('../../web/core/history.js').ChangeKind} ChangeKind */
@@ -26,11 +27,30 @@ const CHANGE_KINDS = { A: 'A', M: 'M', D: 'D', R: 'R', C: 'A', T: 'M' };
  * @returns {Promise<RepoHistory>}
  */
 export async function extractHistory(repoDir, options = {}) {
-  const { since, maxCommits, exclude = [], onProgress } = options;
+  const [history] = await extractHistories([repoDir], options);
+  return history;
+}
+
+/**
+ * Reads histories that share a display name for each person.
+ * @param {string[]} repoDirs directories in chart order
+ * @param {ExtractOptions} [options]
+ * @returns {Promise<RepoHistory[]>}
+ */
+export async function extractHistories(repoDirs, options = {}) {
+  const { maxCommits } = options;
   if (maxCommits !== undefined && (!Number.isSafeInteger(maxCommits) || maxCommits < 0)) {
     throw new Error('The commit limit must be a non-negative integer.');
   }
+  const repos = await Promise.all(repoDirs.map((dir) => readRepo(dir, options)));
+  const commits = repos.flatMap((r) => r.commits).sort((a, b) => a.at - b.at);
+  const names = resolvePeople(commits);
+  return repos.map(({ repo, commits }) => buildHistory(repo, commits, names));
+}
 
+/** @param {string} repoDir @param {ExtractOptions} options */
+async function readRepo(repoDir, options) {
+  const { since, maxCommits, exclude = [], onProgress } = options;
   const root = await gitLine(repoDir, ['rev-parse', '--show-toplevel'], 'Choose a directory inside a Git work tree.');
   const head = await gitLine(root, ['rev-parse', '--verify', 'HEAD^{commit}'], 'This Git repository has no commits yet.');
   const branch = await gitLine(root, ['rev-parse', '--abbrev-ref', 'HEAD'], 'Could not read the current Git branch.');
@@ -51,10 +71,32 @@ export async function extractHistory(repoDir, options = {}) {
   });
   log.sort((a, b) => a.at - b.at);
 
+  const excluded = (/** @type {string} */ path) => exclude.some((prefix) => path.startsWith(prefix));
+  const first = maxCommits === undefined ? 0 : Math.max(0, log.length - maxCommits);
+  /** @type {LogCommit[]} */
+  const commits = [];
+  for (let i = first; i < log.length; i++) {
+    const entry = log[i];
+    const changes = entry.changes.filter(({ status, path, from }) =>
+      status !== 'U' && !excluded(path) && !(status === 'R' && from !== undefined && excluded(from)));
+    if (entry.changes.length && !changes.length) continue;
+    const name = entry.name.split('@', 1)[0].trim() || 'Unknown author';
+    commits.push({ ...entry, name, changes });
+  }
+  return { repo: { name: basename(root), head, branch, generatedAt: Math.floor(Date.now() / 1000) }, commits };
+}
+
+/**
+ * @param {RepoHistory['repo']} repo
+ * @param {LogCommit[]} commits
+ * @param {Map<string, string>} names
+ * @returns {RepoHistory}
+ */
+function buildHistory(repo, commits, names) {
   /** @type {RepoHistory} */
   const history = {
     version: HISTORY_VERSION,
-    repo: { name: basename(root), head, branch, generatedAt: Math.floor(Date.now() / 1000) },
+    repo,
     authors: [],
     files: [],
     commits: [],
@@ -71,24 +113,19 @@ export async function extractHistory(repoDir, options = {}) {
     history.files.push({ id, path, ...describePath(path) });
     return id;
   };
-  const excluded = (/** @type {string} */ path) => exclude.some((prefix) => path.startsWith(prefix));
 
-  const first = maxCommits === undefined ? 0 : Math.max(0, log.length - maxCommits);
-  for (let i = first; i < log.length; i++) {
-    const entry = log[i];
+  for (const entry of commits) {
     /** @type {RepoHistory['commits'][number]['changes']} */
     const changes = [];
     let lines = 0;
     for (const { status, path, from, add, del } of entry.changes) {
       const kind = CHANGE_KINDS[status];
-      if (!kind || excluded(path) || (kind === 'R' && from !== undefined && excluded(from))) continue;
+      if (!kind) continue;
       const oldFile = kind === 'R' && from !== undefined ? fileId(from) : undefined;
       changes.push({ file: fileId(path), kind, add, del, ...(oldFile === undefined ? {} : { from: oldFile }) });
       lines += add + del;
     }
-    if (entry.changes.length && !changes.length) continue;
-
-    const name = entry.name.split('@', 1)[0].trim() || 'Unknown author';
+    const name = names.get(entry.name) ?? entry.name;
     let author = authors.get(name);
     if (!author) {
       author = { id: history.authors.length, name, commits: 0, lines: 0 };
