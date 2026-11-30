@@ -1,7 +1,8 @@
 // @ts-check
 // The sky: a planisphere of the repository, drawn on a canvas and kept in step with the player.
 import { chartSky } from '../core/sky-map.js';
-import { fitView, layoutLabels, paintBackdrop, paintDust, paintFrame, paintLabel, readTheme, sectorAt } from './chart.js';
+import { arrange, diskView } from './arrangement.js';
+import { layoutLabels, paintArmillary, paintBackdrop, paintDust, paintFrame, paintLabel, paintRibbon, readTheme, realmTint, sectorAt } from './chart.js';
 import { Hud } from './hud.js';
 import { RADII, layoutSky } from './layout.js';
 import { SkyModel } from './model.js';
@@ -53,16 +54,19 @@ export function mountSky({ canvas, hud, history, player }) {
   overlay.sync(player.index);
 
   const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d', { alpha: false }));
-  /** @type {View} */
-  let view = fitView(1, 1);
+  const combined = sky.realms.length > 1;
+  /** @type {View[]} one per realm */
+  let views = [diskView(arrange(1, 1, 1), 0, 1, 1)];
+  let view = views[0];
   let dpr = 1;
   const backdrop = document.createElement('canvas');
   const dust = document.createElement('canvas');
   const frame = document.createElement('canvas');
   let frameX = 0;
   let frameY = 0;
-  let frameSize = 0;
-  /** @type {{ label: Label, plain: HTMLCanvasElement, gold: HTMLCanvasElement | null }[]} */
+  let frameW = 0;
+  let frameH = 0;
+  /** @type {{ label: Label, view: View, plain: HTMLCanvasElement, gold: HTMLCanvasElement | null }[]} */
   let labels = [];
   let stale = true;
 
@@ -76,14 +80,16 @@ export function mountSky({ canvas, hud, history, player }) {
     dpr = Math.min(2, window.devicePixelRatio || 1);
     const width = Math.max(1, canvas.clientWidth);
     const height = Math.max(1, canvas.clientHeight);
-    view = fitView(width, height);
+    const arrangement = arrange(sky.realms.length, width, height, { top: combined ? overlay.reserveTop() : 0 });
+    views = sky.realms.map((_, r) => diskView(arrangement, r, width, height));
+    view = views[0];
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
 
     sizeLayer(backdrop, width, height, dpr);
     const b = /** @type {CanvasRenderingContext2D} */ (backdrop.getContext('2d'));
     b.setTransform(dpr, 0, 0, dpr, 0, 0);
-    paintBackdrop(b, view, theme);
+    paintBackdrop(b, view, theme, views);
     b.globalCompositeOperation = 'lighter';
     paintDust(b, view, history.repo.name, 0, theme);
 
@@ -92,28 +98,41 @@ export function mountSky({ canvas, hud, history, player }) {
     d.setTransform(dpr, 0, 0, dpr, 0, 0);
     paintDust(d, view, history.repo.name, 1, theme);
 
-    frameSize = Math.ceil(view.R * 2.3);
-    frameX = Math.floor(view.cx - frameSize / 2);
-    frameY = Math.floor(view.cy - frameSize / 2);
-    sizeLayer(frame, frameSize, frameSize, dpr);
+    if (combined) {
+      frameX = 0;
+      frameY = 0;
+      frameW = width;
+      frameH = height;
+    } else {
+      frameW = frameH = Math.ceil(view.R * 2.3);
+      frameX = Math.floor(view.cx - frameW / 2);
+      frameY = Math.floor(view.cy - frameH / 2);
+    }
+    sizeLayer(frame, frameW, frameH, dpr);
     const f = /** @type {CanvasRenderingContext2D} */ (frame.getContext('2d'));
     f.setTransform(dpr, 0, 0, dpr, -frameX * dpr, -frameY * dpr);
-    paintFrame(f, view, sky, theme);
-
-    labels = layoutLabels(f, sky, view, theme).map((label) => ({ label, plain: labelCanvas(label, css(theme.parchment)), gold: null }));
-    scene.resize(view, dpr);
+    labels = [];
+    for (const realm of sky.realms) {
+      const disk = views[realm.id];
+      paintFrame(f, disk, sky, theme, combined ? { realm: realm.id } : {});
+      if (combined) paintRibbon(f, disk, realm.name, realmTint(theme, realm.id), theme);
+      for (const label of layoutLabels(f, sky, disk, theme, combined ? realm.id : -1)) labels.push({ label, view: disk, plain: labelCanvas(label, disk, css(theme.parchment)), gold: null });
+    }
+    for (const joint of arrangement.joints) paintArmillary(f, arrangement.cx + joint.x * arrangement.R, arrangement.cy - joint.y * arrangement.R, arrangement.R * 0.1, theme);
+    scene.resize(arrangement, width, height, dpr);
   };
 
   /**
    * @param {Label} label
+   * @param {View} disk
    * @param {string} fill
    */
-  const labelCanvas = (label, fill) => {
+  const labelCanvas = (label, disk, fill) => {
     const c = document.createElement('canvas');
     sizeLayer(c, label.box.w, label.box.h, dpr);
     const g = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
     g.setTransform(dpr, 0, 0, dpr, -label.box.x * dpr, -label.box.y * dpr);
-    paintLabel(g, label, view, theme, fill);
+    paintLabel(g, label, disk, theme, fill);
     return c;
   };
 
@@ -123,7 +142,7 @@ export function mountSky({ canvas, hud, history, player }) {
     let sector = -1;
     if (pointer.inside) {
       star = scene.starAt(pointer.x, pointer.y, Math.max(7, 9 * view.scale));
-      if (star < 0) sector = sectorAt(view, sky, pointer.x, pointer.y, RADII.field, RADII.ticks);
+      for (let r = 0; star < 0 && sector < 0 && r < views.length; r++) sector = sectorAt(views[r], sky, pointer.x, pointer.y, RADII.field, RADII.ticks, combined ? r : -1);
     }
     hover = star;
     highlight = sector;
@@ -143,13 +162,13 @@ export function mountSky({ canvas, hud, history, player }) {
     ctx.globalCompositeOperation = 'lighter';
     ctx.drawImage(dust, parallax.x, parallax.y, width, height);
     ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(frame, frameX, frameY, frameSize, frameSize);
+    ctx.drawImage(frame, frameX, frameY, frameW, frameH);
     for (const entry of labels) {
       const c = entry.label.id;
       const lit = scene.shownIn[c] > 0;
       const box = entry.label.box;
       if (c === highlight) {
-        entry.gold ??= labelCanvas(entry.label, css(theme.gold));
+        entry.gold ??= labelCanvas(entry.label, entry.view, css(theme.gold));
         ctx.globalAlpha = 1;
         ctx.drawImage(entry.gold, box.x, box.y, box.w, box.h);
         continue;

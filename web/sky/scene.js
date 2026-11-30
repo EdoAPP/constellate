@@ -3,7 +3,8 @@
 // The model says what is true at the player's index; the scene shows it, a beat later, as each comet lands.
 import { hash32, unit } from '../core/random.js';
 import { MAX_EDGES, asterism } from './asterism.js';
-import { mix } from './chart.js';
+import { arrange, diskView } from './arrangement.js';
+import { mix, realmTint } from './chart.js';
 import { Flights, LIMITS, WAVE_SECONDS } from './flights.js';
 import { RADII, wrapAngle } from './layout.js';
 import { KIND } from './model.js';
@@ -16,6 +17,7 @@ import { Atlas, KIND as SPRITE, fxAtlas, starAtlas } from './sprites.js';
 /** @typedef {import('./model.js').SkyModel} SkyModel */
 /** @typedef {import('./chart.js').View} View */
 /** @typedef {import('./chart.js').Theme} Theme */
+/** @typedef {import('./arrangement.js').Arrangement} Arrangement */
 
 const BIRTH = 1.1;
 const DEATH = 1.5;
@@ -42,6 +44,14 @@ const TAIL = 18;
 /** [half-width in px at scale 1, alpha] of the comet tail's soft and bright layers */
 const COMET_TAIL = [[7, 0.18], [2.2, 0.8]];
 const HUES = 36;
+/**
+ * Every crossing (an author's commit in a different realm from their previous one, as sound defines it) tints its
+ * comet with the realm it left. The full ceremony, a high shimmering arc between the disks, comes at most once per
+ * CROSS_SPACING seconds, the same gap as sound's crossing chime, so arc and chime tend to land together.
+ */
+const CROSS_SPACING = 5;
+/** Seconds for an author's home to move to another realm. */
+const HOME_MOVE = 1.8;
 
 const ROW_EMBER = FAMILY_COUNT * SHADES;
 const ROW_ASH = ROW_EMBER + 1;
@@ -64,6 +74,14 @@ export class Scene {
     const n = history.files.length;
     this.n = n;
     this.now = 0;
+    this.realms = Math.max(1, sky.realms.length);
+    /** Realm.id of each star */
+    this.realmOf = Int32Array.from(sky.constellationOfFile, (c) => sky.constellations[c]?.realm ?? 0);
+    /** star positions in world units: the realm's disk centre plus the layout's position within the disk */
+    this.wx = new Float32Array(n);
+    this.wy = new Float32Array(n);
+    this.wx.set(layout.x);
+    this.wy.set(layout.y);
 
     this.row = new Uint8Array(n);
     this.phase = new Float32Array(n);
@@ -117,9 +135,11 @@ export class Scene {
     this.dirY = new Float32Array(dirs);
     this.dirSpread = new Float32Array(dirs);
     this.dirFamily = new Uint8Array(dirs);
+    this.dirRealm = new Int32Array(dirs);
     for (let d = 0; d < dirs; d++) {
       const start = layout.dirStart[d];
       const end = layout.dirStart[d + 1];
+      this.dirRealm[d] = this.realmOf[layout.dirFiles[start]];
       let mx = 0;
       let my = 0;
       const families = new Int32Array(FAMILY_COUNT);
@@ -146,6 +166,17 @@ export class Scene {
     this.homeRadius = new Float32Array(authors);
     this.homeOffset = new Float32Array(authors);
     this.homeFlash = new Float32Array(authors);
+    /** the realm whose disk an author's home sits beside, as drawn */
+    this.homeRealm = new Int32Array(authors);
+    this.homeMoveT = new Float64Array(authors).fill(NEVER);
+    this.homeFromX = new Float32Array(authors);
+    this.homeFromY = new Float32Array(authors);
+    /** where each author's last comet went, world units, and in which realm */
+    this.landX = new Float32Array(authors);
+    this.landY = new Float32Array(authors);
+    this.landRealm = new Int32Array(authors).fill(-1);
+    this.lastCross = NEVER;
+    this.bridgeFlash = 0;
     this.authorRow = new Uint8Array(authors);
     for (const a of history.authors) {
       this.homeRadius[a.id] = RADII.homes + (unit(`${a.name}:r`) - 0.5) * 0.045;
@@ -157,7 +188,7 @@ export class Scene {
     for (let i = 0; i < model.commitCount; i++) widest = Math.max(widest, model.commitStart[i + 1] - model.commitStart[i]);
     this.touched = new Int32Array(Math.max(1, widest));
 
-    this.flights = new Flights(nc);
+    this.flights = new Flights(nc, this.realms);
     this.point = new Float32Array(2);
     this.hooks = { impact: (/** @type {number} */ f) => this.impact(f) };
 
@@ -176,6 +207,7 @@ export class Scene {
     this.tailCss = Array.from({ length: HUES }, (_, i) => css(mix(hueRgb(i * (360 / HUES)), [255, 255, 255], 0.35)));
     this.tailEndCss = Array.from({ length: HUES }, (_, i) => css(hueRgb(i * (360 / HUES)), 0));
     this.tail = new Float32Array(2 * (TAIL + 1));
+    this.realmCss = Array.from({ length: this.realms }, (_, r) => css(realmTint(theme, r), 0.55));
     this.asterismCss = css(theme.parchment, 0.22);
     this.asterismDim = css(theme.parchment, 0.08);
     this.asterismLit = css(mix(theme.parchment, theme.gold, 0.5), 0.55);
@@ -184,7 +216,8 @@ export class Scene {
     this.cacheCtx = /** @type {CanvasRenderingContext2D} */ (this.cache.getContext('2d'));
     this.cacheX = 0;
     this.cacheY = 0;
-    this.cacheSize = 1;
+    this.cacheW = 1;
+    this.cacheH = 1;
     this.inCache = new Uint8Array(n);
     this.cacheDirty = true;
     this.cacheBuilt = -Infinity;
@@ -192,6 +225,10 @@ export class Scene {
 
     /** @type {View} */
     this.view = { width: 1, height: 1, cx: 0, cy: 0, R: 1, scale: 1 };
+    /** @type {View[]} one per realm */
+    this.views = [this.view];
+    /** @type {Arrangement} */
+    this.arrangement = arrange(1, 1, 1);
     this.dpr = 1;
     this.grid = { cols: 1, rows: 1, size: 24, start: new Int32Array(2), items: new Int32Array(n) };
   }
@@ -207,29 +244,55 @@ export class Scene {
   }
 
   /**
-   * @param {View} view
+   * @param {Arrangement} arrangement  where the disks sit
+   * @param {number} width  CSS px
+   * @param {number} height
    * @param {number} dpr
    */
-  resize(view, dpr) {
+  resize(arrangement, width, height, dpr) {
+    this.arrangement = arrangement;
+    this.views = Array.from({ length: this.realms }, (_, r) => diskView(arrangement, r, width, height));
+    const view = this.views[0];
     this.view = view;
     this.dpr = dpr;
     const { x, y, cell } = this.layout;
+    const { centers, cx, cy, R } = arrangement;
+    for (let i = 0; i < this.n; i++) {
+      const c = centers[this.realmOf[i]] ?? centers[0];
+      this.wx[i] = c.x + x[i];
+      this.wy[i] = c.y + y[i];
+    }
+    this.flights.setPoles(Array.from({ length: this.realms }, (_, r) => (centers[r] ?? centers[0]).x), Array.from({ length: this.realms }, (_, r) => (centers[r] ?? centers[0]).y));
     const k = Math.min(1.6, Math.max(0.7, view.scale));
     for (let i = 0; i < this.n; i++) {
-      this.sx[i] = view.cx + x[i] * view.R;
-      this.sy[i] = view.cy - y[i] * view.R;
-      this.baseR[i] = Math.min(1.6 * k, Math.max(0.45 * k, cell[i] * view.R * 0.24));
+      this.sx[i] = cx + this.wx[i] * R;
+      this.sy[i] = cy - this.wy[i] * R;
+      this.baseR[i] = Math.min(1.6 * k, Math.max(0.45 * k, cell[i] * R * 0.24));
     }
-    this.cacheSize = Math.ceil(view.R * 2 * (RADII.field + 0.03));
-    this.cacheX = Math.floor(view.cx - this.cacheSize / 2);
-    this.cacheY = Math.floor(view.cy - this.cacheSize / 2);
-    this.cache.width = Math.max(1, Math.round(this.cacheSize * dpr));
-    this.cache.height = this.cache.width;
+    const side = Math.ceil(R * 2 * (RADII.field + 0.03));
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const v of this.views) {
+      const left = Math.floor(v.cx - side / 2);
+      const top = Math.floor(v.cy - side / 2);
+      x0 = Math.min(x0, left);
+      y0 = Math.min(y0, top);
+      x1 = Math.max(x1, left + side);
+      y1 = Math.max(y1, top + side);
+    }
+    this.cacheX = x0;
+    this.cacheY = y0;
+    this.cacheW = x1 - x0;
+    this.cacheH = y1 - y0;
+    this.cache.width = Math.max(1, Math.round(this.cacheW * dpr));
+    this.cache.height = Math.max(1, Math.round(this.cacheH * dpr));
     this.invalidate();
 
     const size = 24;
-    const cols = Math.max(1, Math.ceil(view.width / size));
-    const rows = Math.max(1, Math.ceil(view.height / size));
+    const cols = Math.max(1, Math.ceil(width / size));
+    const rows = Math.max(1, Math.ceil(height / size));
     const start = new Int32Array(cols * rows + 1);
     const cellOf = (/** @type {number} */ i) => {
       const c = Math.min(cols - 1, Math.max(0, Math.floor(this.sx[i] / size)));
@@ -272,7 +335,14 @@ export class Scene {
     this.pendingAmp.fill(0);
     this.labelFlash.fill(0);
     this.homeFlash.fill(0);
-    for (let a = 0; a < this.homeAngle.length; a++) this.homeAngle[a] = this.homeTarget(a);
+    this.bridgeFlash = 0;
+    this.lastCross = NEVER;
+    this.landRealm.fill(-1);
+    this.homeMoveT.fill(NEVER);
+    for (let a = 0; a < this.homeAngle.length; a++) {
+      this.homeRealm[a] = this.targetRealm(a);
+      this.homeAngle[a] = this.homeTarget(a);
+    }
     this.dirtyCount = 0;
     this.dirDirty.fill(0);
     this.edgeCount.fill(0);
@@ -296,16 +366,83 @@ export class Scene {
       this.touched[count++] = f;
     }
     const author = m.commitAuthor[index];
-    if (m.authorCommits[author] === 1) this.homeAngle[author] = this.homeTarget(author);
+    const realm = m.commitRealm[index];
+    if (m.authorCommits[author] === 1) {
+      this.homeRealm[author] = this.targetRealm(author);
+      this.homeAngle[author] = this.homeTarget(author);
+    }
+    const point = this.point;
+    this.homeAt(author, point);
+    const from = m.commitFrom[index];
+    const special = from >= 0 && this.crossingAllowed(author, realm);
+    if (special) {
+      point[0] = this.landX[author];
+      point[1] = this.landY[author];
+    }
+    const comet = this.flights.launch(this.now, author, realm, point[0], point[1], this.touched, count, this.wx, this.wy, m.constellationOfFile, from, special);
+    if (comet < 0) this.flights.scatter(this.now, author, this.touched, count, this.wx, this.wy, this.hooks);
+    if (special && comet >= 0) {
+      this.lastCross = this.now;
+      this.bridgeFlash = 1;
+    } else {
+      this.homeFlash[author] = 1;
+      if (from >= 0) this.bridgeFlash = Math.min(1, this.bridgeFlash + 0.14);
+    }
+    let lx = 0;
+    let ly = 0;
+    for (let i = 0; i < count; i++) {
+      lx += this.wx[this.touched[i]];
+      ly += this.wy[this.touched[i]];
+    }
+    const pole = this.arrangement.centers[realm] ?? this.arrangement.centers[0];
+    this.landX[author] = count ? lx / count : pole.x;
+    this.landY[author] = count ? ly / count : pole.y;
+    this.landRealm[author] = realm;
+  }
+
+  /**
+   * Whether this commit's switch of realm gets the full crossing: a high, shimmering arc between the disks. Rationed,
+   * so the moments stay special at high speed.
+   * @param {number} author
+   * @param {number} realm
+   */
+  crossingAllowed(author, realm) {
+    const from = this.landRealm[author];
+    return this.realms > 1 && from >= 0 && from !== realm && this.now - this.lastCross >= CROSS_SPACING;
+  }
+
+  /**
+   * The realm whose disk an author's home belongs beside: the one they have touched most.
+   * @param {number} author
+   */
+  targetRealm(author) {
+    return this.realms > 1 ? Math.max(0, this.model.authorHomeRealm[author]) : 0;
+  }
+
+  /**
+   * Where an author's home is now, in world units.
+   * @param {number} author
+   * @param {Float32Array} out  receives [x, y]
+   */
+  homeAt(author, out) {
+    const c = this.arrangement.centers[this.homeRealm[author]] ?? this.arrangement.centers[0];
     const angle = this.homeAngle[author];
     const r = this.homeRadius[author];
-    this.flights.launch(this.now, author, Math.cos(angle) * r, Math.sin(angle) * r, this.touched, count, this.layout.x, this.layout.y, m.constellationOfFile);
-    this.homeFlash[author] = 1;
+    let x = c.x + Math.cos(angle) * r;
+    let y = c.y + Math.sin(angle) * r;
+    const t = (this.now - this.homeMoveT[author]) / HOME_MOVE;
+    if (t < 1) {
+      const e = easeInOut(t);
+      x = this.homeFromX[author] + (x - this.homeFromX[author]) * e;
+      y = this.homeFromY[author] + (y - this.homeFromY[author]) * e + Math.sin(Math.PI * e) * 0.35;
+    }
+    out[0] = x;
+    out[1] = y;
   }
 
   /** @param {number} author */
   homeTarget(author) {
-    const c = this.model.authorFavorite[author];
+    const c = this.realms > 1 ? this.model.authorRealmFavorite[author * this.realms + this.homeRealm[author]] : this.model.authorFavorite[author];
     const sector = c >= 0 ? this.sky.constellations[c] : null;
     if (!sector || sector.span === 0) return (this.homeOffset[author] + 0.5) * Math.PI * 2;
     return sector.angle + this.homeOffset[author] * sector.span * 0.8;
@@ -314,14 +451,24 @@ export class Scene {
   /** @param {number} dt real seconds */
   tick(dt) {
     this.now += dt;
-    this.flights.update(this.now, this.layout.x, this.layout.y, this.hooks);
+    this.flights.update(this.now, this.wx, this.wy, this.hooks);
     const ease = 1 - Math.exp(-dt / HOME_TAU);
     const fade = Math.exp(-dt / 0.7);
     for (let a = 0; a < this.homeAngle.length; a++) {
       if (this.model.authorCommits[a] === 0) continue;
+      const realm = this.targetRealm(a);
+      if (realm !== this.homeRealm[a]) {
+        this.homeAt(a, this.point);
+        this.homeFromX[a] = this.point[0];
+        this.homeFromY[a] = this.point[1];
+        this.homeMoveT[a] = this.now;
+        this.homeRealm[a] = realm;
+        this.homeAngle[a] = this.homeTarget(a);
+      }
       this.homeAngle[a] += wrapAngle(this.homeTarget(a) - this.homeAngle[a]) * ease;
       this.homeFlash[a] *= fade;
     }
+    this.bridgeFlash *= Math.exp(-dt / 1.1);
     for (let c = 0; c < this.labelFlash.length; c++) this.labelFlash[c] *= fade;
     const decay = Math.exp(-dt / HEAT_TAU);
     const heat = this.heat;
@@ -558,7 +705,7 @@ export class Scene {
     if (highlight !== this.cacheHighlight || (this.cacheDirty && now - this.cacheBuilt > CACHE_EVERY)) this.buildCache(highlight);
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = 1;
-    ctx.drawImage(this.cache, this.cacheX, this.cacheY, this.cacheSize, this.cacheSize);
+    ctx.drawImage(this.cache, this.cacheX, this.cacheY, this.cacheW, this.cacheH);
 
     // Busy directories glow as a whole.
     const fx = this.fx;
@@ -567,7 +714,8 @@ export class Scene {
       const h = dirHeat[d];
       if (h < 0.2) continue;
       ctx.globalAlpha = Math.min(0.3, 0.07 * (h - 0.2));
-      fx.draw(ctx, 0, dirFamily[d], this.view.cx + dirX[d] * R, this.view.cy - dirY[d] * R, (dirSpread[d] * R * 3 + 16 * scale) * (1 + 0.12 * Math.min(h, 4)), dpr);
+      const v = this.views[this.dirRealm[d]];
+      fx.draw(ctx, 0, dirFamily[d], v.cx + dirX[d] * R, v.cy - dirY[d] * R, (dirSpread[d] * R * 3 + 16 * scale) * (1 + 0.12 * Math.min(h, 4)), dpr);
     }
 
     const inCache = this.inCache;
@@ -596,8 +744,9 @@ export class Scene {
         const a0 = Math.atan2(y0, x0);
         const a = a0 + wrapAngle(Math.atan2(y1, x1) - a0) * e;
         const r = r0 + (r1 - r0) * e + Math.sin(Math.PI * e) * 0.035;
-        x = this.view.cx + Math.cos(a) * r * R;
-        y = this.view.cy - Math.sin(a) * r * R;
+        const v = this.views[this.realmOf[i]];
+        x = v.cx + Math.cos(a) * r * R;
+        y = v.cy - Math.sin(a) * r * R;
       }
       drawX[i] = x;
       drawY[i] = y;
@@ -711,27 +860,36 @@ export class Scene {
   }
 
   /**
-   * The sky as it stands, held still: asterisms, stars and author homes, for any view (the postcard).
+   * The sky as it stands, held still: asterisms, stars and author homes, for any arrangement of the disks (the
+   * postcard).
    * @param {CanvasRenderingContext2D} ctx  drawing in device pixels
-   * @param {View} view
+   * @param {Arrangement} frame
    */
-  paintStill(ctx, view) {
-    const { x, y, cell } = this.layout;
+  paintStill(ctx, frame) {
+    const { cell } = this.layout;
     const { edges, edgeCount, shown, mag, row } = this;
-    const { cx, cy, R } = view;
-    const k = Math.min(2.6, Math.max(0.7, view.scale));
+    const { R } = frame;
+    const scale = R / 360;
+    const k = Math.min(2.6, Math.max(0.7, scale));
+    const x = new Float64Array(this.n);
+    const y = new Float64Array(this.n);
+    for (let i = 0; i < this.n; i++) {
+      const c = frame.centers[this.realmOf[i]] ?? frame.centers[0];
+      x[i] = frame.cx + (c.x === 0 ? this.layout.x[i] : c.x + this.layout.x[i]) * R;
+      y[i] = frame.cy - (c.y === 0 ? this.layout.y[i] : c.y + this.layout.y[i]) * R;
+    }
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
     ctx.strokeStyle = css(this.theme.parchment, 0.26);
-    ctx.lineWidth = Math.max(0.8, 0.75 * view.scale);
+    ctx.lineWidth = Math.max(0.8, 0.75 * scale);
     ctx.lineCap = 'round';
     ctx.beginPath();
     for (let d = 0; d < edgeCount.length; d++) {
       for (let e = 0; e < edgeCount[d]; e++) {
         const a = edges[2 * (d * MAX_EDGES + e)];
         const b = edges[2 * (d * MAX_EDGES + e) + 1];
-        ctx.moveTo(cx + x[a] * R, cy - y[a] * R);
-        ctx.lineTo(cx + x[b] * R, cy - y[b] * R);
+        ctx.moveTo(x[a], y[a]);
+        ctx.lineTo(x[b], y[b]);
       }
     }
     ctx.stroke();
@@ -741,18 +899,19 @@ export class Scene {
       const base = Math.min(1.6 * k, Math.max(0.45 * k, cell[i] * R * 0.24));
       const radius = base * (0.7 + 2.2 * mag[i]);
       ctx.globalAlpha = Math.min(1, 0.24 + 0.8 * mag[i]);
-      this.stars.draw(ctx, 0, row[i], cx + x[i] * R, cy - y[i] * R, radius * 8, 1);
+      this.stars.draw(ctx, 0, row[i], x[i], y[i], radius * 8, 1);
     }
     for (let a = 0; a < this.homeAngle.length; a++) {
       if (this.model.authorCommits[a] === 0) continue;
-      const hx = cx + Math.cos(this.homeAngle[a]) * this.homeRadius[a] * R;
-      const hy = cy - Math.sin(this.homeAngle[a]) * this.homeRadius[a] * R;
+      const c = frame.centers[this.homeRealm[a]] ?? frame.centers[0];
+      const hx = frame.cx + (c.x + Math.cos(this.homeAngle[a]) * this.homeRadius[a]) * R;
+      const hy = frame.cy - (c.y + Math.sin(this.homeAngle[a]) * this.homeRadius[a]) * R;
       ctx.globalAlpha = 0.45;
-      this.authorSprites.draw(ctx, 0, this.authorRow[a], hx, hy, 18 * view.scale, 1);
+      this.authorSprites.draw(ctx, 0, this.authorRow[a], hx, hy, 18 * scale, 1);
       ctx.globalAlpha = 0.6;
-      this.authorSprites.draw(ctx, 2, this.authorRow[a], hx, hy, 16 * view.scale, 1);
+      this.authorSprites.draw(ctx, 2, this.authorRow[a], hx, hy, 16 * scale, 1);
       ctx.globalAlpha = 1;
-      this.authorSprites.draw(ctx, 1, this.authorRow[a], hx, hy, 10 * view.scale, 1);
+      this.authorSprites.draw(ctx, 1, this.authorRow[a], hx, hy, 10 * scale, 1);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
@@ -789,12 +948,13 @@ export class Scene {
 
   /** @param {CanvasRenderingContext2D} ctx */
   drawEffects(ctx) {
-    const { view, flights, now } = this;
+    const { flights, now } = this;
     const n = this.sky.constellations.length;
     ctx.globalCompositeOperation = 'lighter';
     for (let w = 0; w < LIMITS.waves; w++) {
       if (!flights.waveLive[w]) continue;
       const t = (now - flights.waveStart[w]) / WAVE_SECONDS;
+      const view = this.views[flights.waveRealm[w]] ?? this.view;
       const r = Math.max(RADII.poleRing, Math.min(RADII.field, t / 0.92)) * view.R;
       ctx.beginPath();
       for (let c = 0; c < n; c++) {
@@ -820,19 +980,27 @@ export class Scene {
   /** @param {CanvasRenderingContext2D} ctx */
   drawFlights(ctx) {
     const { view, flights, now, dpr, point } = this;
+    const { cx, cy, R } = this.arrangement;
     const sprites = this.authorSprites;
     const scale = view.scale;
-    const toX = (/** @type {number} */ x) => view.cx + x * view.R;
-    const toY = (/** @type {number} */ y) => view.cy - y * view.R;
+    const toX = (/** @type {number} */ x) => cx + x * R;
+    const toY = (/** @type {number} */ y) => cy - y * R;
     ctx.globalCompositeOperation = 'lighter';
 
-    // Each author's home, just outside the rim.
+    // The joints between disks glow as authors cross.
+    if (this.bridgeFlash > 0.01) {
+      for (const joint of this.arrangement.joints) {
+        ctx.globalAlpha = Math.min(1, this.bridgeFlash) * 0.8;
+        this.fx.draw(ctx, 0, FX_GOLD, toX(joint.x), toY(joint.y), (40 + 60 * this.bridgeFlash) * scale, dpr);
+      }
+    }
+
+    // Each author's home, just outside the rim of the disk they work in most.
     for (let a = 0; a < this.homeAngle.length; a++) {
       if (this.model.authorCommits[a] === 0) continue;
-      const angle = this.homeAngle[a];
-      const r = this.homeRadius[a];
-      const x = toX(Math.cos(angle) * r);
-      const y = toY(Math.sin(angle) * r);
+      this.homeAt(a, point);
+      const x = toX(point[0]);
+      const y = toY(point[1]);
       const flash = this.homeFlash[a];
       ctx.globalAlpha = 0.4 + 0.6 * flash;
       sprites.draw(ctx, 0, this.authorRow[a], x, y, (18 + 26 * flash) * scale, dpr);
@@ -847,9 +1015,12 @@ export class Scene {
       if (!flights.cometLive[j]) continue;
       const u = Math.min(1, (now - flights.cometStart[j]) / flights.cometDuration[j]);
       const row = this.authorRow[flights.cometAuthor[j]];
+      const crossing = flights.cometCross[j] === 1;
+      const from = flights.cometFrom[j];
+      const step = crossing ? 0.03 : 0.022;
       // The tail samples where the head was a moment ago, so it stretches at speed and gathers as the comet slows.
       for (let k = 0; k <= TAIL; k++) {
-        const uk = Math.max(0, u - k * 0.022);
+        const uk = Math.max(0, u - k * step);
         flights.cometAt(j, uk * uk * (3 - 2 * uk), point);
         tail[2 * k] = toX(point[0]);
         tail[2 * k + 1] = toY(point[1]);
@@ -858,6 +1029,7 @@ export class Scene {
       const y = tail[1];
       const hx = tail[2 * TAIL];
       const hy = tail[2 * TAIL + 1];
+      if (crossing) this.drawCrossingPath(ctx, j, u, from);
       if (Math.hypot(x - hx, y - hy) > 1) {
         for (const [width, alpha] of COMET_TAIL) {
           ctx.beginPath();
@@ -869,7 +1041,7 @@ export class Scene {
               let nx = tail[2 * a + 1] - tail[2 * b + 1];
               let ny = tail[2 * b] - tail[2 * a];
               const length = Math.hypot(nx, ny) || 1;
-              const w = width * scale * Math.pow(1 - k / TAIL, 1.3) * (side === 0 ? 1 : -1);
+              const w = width * (crossing ? 1.35 : 1) * scale * Math.pow(1 - k / TAIL, 1.3) * (side === 0 ? 1 : -1);
               nx = (nx / length) * w;
               ny = (ny / length) * w;
               if (n === 0 && side === 0) ctx.moveTo(tail[2 * k] + nx, tail[2 * k + 1] + ny);
@@ -879,19 +1051,32 @@ export class Scene {
           ctx.closePath();
           const gradient = ctx.createLinearGradient(x, y, hx, hy);
           gradient.addColorStop(0, this.tailCss[row]);
+          if (from >= 0) gradient.addColorStop(0.55, this.realmCss[from]);
           gradient.addColorStop(1, this.tailEndCss[row]);
           ctx.fillStyle = gradient;
           ctx.globalAlpha = alpha;
           ctx.fill();
         }
+        if (crossing) {
+          // Glints scattered down the tail, different every frame: the shimmer.
+          for (let g = 0; g < 12; g++) {
+            const k = 1 + Math.floor(Math.random() * (TAIL - 1));
+            const gx = tail[2 * k] + (Math.random() - 0.5) * 8 * scale;
+            const gy = tail[2 * k + 1] + (Math.random() - 0.5) * 8 * scale;
+            ctx.globalAlpha = 0.25 + Math.random() * 0.7;
+            if (g % 3 === 0) this.fx.draw(ctx, 2, FX_GOLD, gx, gy, (10 + Math.random() * 14) * scale, dpr);
+            else sprites.draw(ctx, 2, row, gx, gy, (6 + Math.random() * 10) * scale, dpr);
+          }
+        }
       }
       ctx.globalAlpha = 0.95;
-      sprites.draw(ctx, 0, row, x, y, 44 * scale, dpr);
+      sprites.draw(ctx, 0, row, x, y, (crossing ? 60 : 44) * scale, dpr);
       ctx.globalAlpha = 1;
-      sprites.draw(ctx, 1, row, x, y, 22 * scale, dpr);
+      sprites.draw(ctx, 1, row, x, y, (crossing ? 26 : 22) * scale, dpr);
     }
 
-    const { x: starX, y: starY } = this.layout;
+    const starX = this.wx;
+    const starY = this.wy;
     for (let s = 0; s < LIMITS.sparks; s++) {
       if (!flights.sparkLive[s] || !flights.sparkVisible[s]) continue;
       const t = Math.min(1, (now - flights.sparkStart[s]) / flights.sparkDuration[s]);
@@ -906,6 +1091,38 @@ export class Scene {
       }
     }
     ctx.globalAlpha = 1;
+  }
+
+  /**
+   * The path a crossing comet has travelled, a fine thread from the realm it left, fading behind it.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} j
+   * @param {number} u  flight fraction
+   * @param {number} from  realm it left
+   */
+  drawCrossingPath(ctx, j, u, from) {
+    const { flights, point } = this;
+    const { cx, cy, R } = this.arrangement;
+    const e = u * u * (3 - 2 * u);
+    const steps = 28;
+    flights.cometAt(j, 0, point);
+    const x0 = cx + point[0] * R;
+    const y0 = cy - point[1] * R;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    for (let k = 1; k <= steps; k++) {
+      flights.cometAt(j, (e * k) / steps, point);
+      ctx.lineTo(cx + point[0] * R, cy - point[1] * R);
+    }
+    const gradient = ctx.createLinearGradient(x0, y0, cx + point[0] * R, cy - point[1] * R);
+    gradient.addColorStop(0, this.realmCss[from] ?? this.asterismCss);
+    gradient.addColorStop(1, this.tailCss[this.authorRow[flights.cometAuthor[j]]]);
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = Math.max(0.8, 1.1 * this.view.scale);
+    ctx.setLineDash([2 * this.view.scale, 5 * this.view.scale]);
+    ctx.globalAlpha = 0.5 * (1 - 0.6 * u);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 }
 

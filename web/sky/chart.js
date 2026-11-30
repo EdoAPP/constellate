@@ -9,9 +9,6 @@ import { css, parseColor } from './palette.js';
 /** @typedef {import('../core/sky-map.js').SkyMap} SkyMap */
 /** @typedef {import('../core/sky-map.js').Constellation} Constellation */
 
-/** The chart keeps clear of this strip at the bottom of the viewport, where the timeline bar sits. */
-export const BOTTOM_RESERVE = 110;
-
 /**
  * @typedef {object} View
  * @property {number} width   CSS px
@@ -31,6 +28,7 @@ export const BOTTOM_RESERVE = 110;
  * @property {Rgb} gold
  * @property {Rgb} ember
  * @property {Rgb} frost
+ * @property {Rgb[]} realms  one tint per repository on a combined sky (--realm-0 … --realm-3)
  * @property {string} graticule
  * @property {string} fontDisplay
  * @property {string} fontMono
@@ -41,10 +39,21 @@ export const BOTTOM_RESERVE = 110;
  * @param {number} height
  * @returns {View}
  */
-export function fitView(width, height) {
-  const avail = Math.max(160, height - BOTTOM_RESERVE);
-  const R = Math.max(60, 0.44 * Math.min(width, avail));
-  return { width, height, cx: width / 2, cy: avail / 2, R, scale: R / 360 };
+/** @type {Rgb[]} */
+const REALM_TINTS = [
+  [168, 197, 255],
+  [232, 185, 138],
+  [159, 212, 181],
+  [201, 176, 255],
+];
+
+/**
+ * The tint of realm `realm`; tints repeat after four.
+ * @param {Theme} theme
+ * @param {number} realm
+ */
+export function realmTint(theme, realm) {
+  return theme.realms[realm % theme.realms.length];
 }
 
 /** @returns {Theme} */
@@ -59,6 +68,7 @@ export function readTheme() {
     gold: parseColor(token('--gold', '#e9c46a'), [233, 196, 106]),
     ember: parseColor(token('--ember', '#e76f51'), [231, 111, 81]),
     frost: parseColor(token('--frost', '#a8c5ff'), [168, 197, 255]),
+    realms: REALM_TINTS.map((fallback, i) => parseColor(token(`--realm-${i}`, ''), fallback)),
     graticule: token('--graticule', 'rgba(190, 205, 255, 0.07)'),
     fontDisplay: token('--font-display', 'Georgia, serif'),
     fontMono: token('--font-mono', 'monospace'),
@@ -87,13 +97,14 @@ export function polar(view, angle, r) {
 }
 
 /**
- * Deep ink, a horizon glow along the bottom, a faint halo behind the chart and a vignette.
+ * Deep ink, a horizon glow along the bottom, a faint halo behind each disk and a vignette.
  * @param {CanvasRenderingContext2D} ctx
  * @param {View} view
  * @param {Theme} theme
+ * @param {View[]} [disks]  every disk when there are several; by default, the one in `view`
  */
-export function paintBackdrop(ctx, view, theme) {
-  const { width: w, height: h, cx, cy, R } = view;
+export function paintBackdrop(ctx, view, theme, disks = [view]) {
+  const { width: w, height: h } = view;
   const sky = ctx.createLinearGradient(0, 0, 0, h);
   sky.addColorStop(0, css(theme.sky0));
   sky.addColorStop(0.5, css(mix(theme.sky0, theme.sky1, 0.35)));
@@ -113,12 +124,14 @@ export function paintBackdrop(ctx, view, theme) {
   ctx.fillRect(-w, -h * 4, w * 2, h * 8);
   ctx.restore();
 
-  const halo = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 1.5);
-  halo.addColorStop(0, css(theme.sky1, 0.55));
-  halo.addColorStop(0.7, css(theme.sky1, 0.18));
-  halo.addColorStop(1, css(theme.sky1, 0));
-  ctx.fillStyle = halo;
-  ctx.fillRect(0, 0, w, h);
+  for (const { cx, cy, R } of disks) {
+    const halo = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 1.5);
+    halo.addColorStop(0, css(theme.sky1, 0.55 / Math.sqrt(disks.length)));
+    halo.addColorStop(0.7, css(theme.sky1, 0.18 / Math.sqrt(disks.length)));
+    halo.addColorStop(1, css(theme.sky1, 0));
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, w, h);
+  }
 
   const vignette = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.62);
   vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
@@ -185,7 +198,8 @@ const ROMAN = ['XII', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X
  * @param {View} view
  * @param {SkyMap} sky
  * @param {Theme} theme
- * @param {{ ink?: boolean, line?: number }} [options]  ink: draw the plate itself; line: base stroke width in CSS px
+ * @param {{ ink?: boolean, line?: number, realm?: number }} [options]  ink: draw the plate itself; line: base stroke
+ *   width in CSS px; realm: draw only that realm's sector boundaries, and leave the top of the rim for its ribbon
  */
 export function paintFrame(ctx, view, sky, theme, options = {}) {
   const { cx, cy, R, scale } = view;
@@ -218,7 +232,7 @@ export function paintFrame(ctx, view, sky, theme, options = {}) {
   // Sector boundaries.
   ctx.beginPath();
   for (const c of sky.constellations) {
-    if (c.span === 0 || c.span >= 2 * Math.PI - 1e-9) continue;
+    if (c.span === 0 || c.span >= 2 * Math.PI - 1e-9 || (options.realm !== undefined && c.realm !== options.realm)) continue;
     const a = c.angle + c.span / 2;
     const [x0, y0] = polar(view, a, RADII.poleRing);
     const [x1, y1] = polar(view, a, RADII.field);
@@ -269,7 +283,7 @@ export function paintFrame(ctx, view, sky, theme, options = {}) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `500 ${Math.max(7, 8.5 * scale)}px ${theme.fontDisplay}`;
-  for (let hour = 0; hour < 12; hour++) {
+  for (let hour = options.realm === undefined ? 0 : 1; hour < 12; hour++) {
     // Clockwise from north, like the sectors.
     const a = Math.PI / 2 - (hour * Math.PI) / 6;
     const [x, y] = polar(view, a, RADII.rim + 0.042);
@@ -320,12 +334,13 @@ const PAD = (0.6 * Math.PI) / 180;
  * @param {SkyMap} sky
  * @param {View} view
  * @param {Theme} theme
+ * @param {number} [realm]  only this realm's constellations; all by default
  * @returns {Label[]}
  */
-export function layoutLabels(ctx, sky, view, theme) {
+export function layoutLabels(ctx, sky, view, theme, realm = -1) {
   const k = Math.min(1.6, Math.max(0.8, view.scale));
   const minSize = 7.5 * k;
-  const ring = sky.constellations.filter((c) => c.span > 0 && c.label);
+  const ring = sky.constellations.filter((c) => c.span > 0 && c.label && (realm < 0 || c.realm === realm));
   const preferred = ring.map((c) => Math.min(13.5 * k, Math.max(minSize, (7.6 + 1.75 * Math.log10(1 + c.files)) * k)));
   const names = ring.map((c) => c.label.toUpperCase());
   /** @type {(Label | null)[]} */
@@ -521,19 +536,115 @@ export function paintLabel(ctx, label, view, theme, fill) {
  * @param {number} y
  * @param {number} r0  inner radius of the band, chart radii
  * @param {number} r1
+ * @param {number} [realm]  only this realm's sectors
  */
-export function sectorAt(view, sky, x, y, r0, r1) {
+export function sectorAt(view, sky, x, y, r0, r1, realm = -1) {
   const dx = (x - view.cx) / view.R;
   const dy = (view.cy - y) / view.R;
   const r = Math.hypot(dx, dy);
   if (r < r0 || r > r1) return -1;
   const a = Math.atan2(dy, dx);
   for (const c of sky.constellations) {
-    if (c.span === 0) continue;
+    if (c.span === 0 || (realm >= 0 && c.realm !== realm)) continue;
     let d = (a - c.angle) % (2 * Math.PI);
     if (d > Math.PI) d -= 2 * Math.PI;
     if (d < -Math.PI) d += 2 * Math.PI;
     if (Math.abs(d) <= c.span / 2) return c.id;
   }
   return -1;
+}
+
+/**
+ * A ribbon draped over the top of a disk's rim, naming its realm: "HEMISPHÆRIUM · FMS".
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {View} view
+ * @param {string} name
+ * @param {Rgb} tint
+ * @param {Theme} theme
+ */
+export function paintRibbon(ctx, view, name, tint, theme) {
+  const { cx, cy, R, scale } = view;
+  const k = Math.max(0.8, scale);
+  const size = 10.5 * k;
+  const text = `HEMISPHÆRIUM · ${name.toUpperCase()}`;
+  ctx.save();
+  ctx.font = labelFont(size, theme);
+  const tracking = size * 0.22;
+  const advances = [...text].map((ch) => ctx.measureText(ch).width + tracking);
+  const width = advances.reduce((sum, a) => sum + a, 0) - tracking;
+  const radius = (RADII.ticks + RADII.rim) / 2 + 0.004;
+  const half = Math.min(Math.PI * 0.42, (width / 2 + 18 * k) / (radius * R));
+  const r0 = radius * R - 9 * k;
+  const r1 = radius * R + 9 * k;
+  const top = Math.PI / 2;
+  const a0 = -(top + half);
+  const a1 = -(top - half);
+  // The band, with swallow-tailed ends that dip below the rim.
+  ctx.beginPath();
+  ctx.arc(cx, cy, r1, a0, a1);
+  const tipOut = 0.08 * half + (10 * k) / R;
+  const [ex, ey] = [cx + Math.cos(a1 + tipOut) * (r0 - 4 * k), cy + Math.sin(a1 + tipOut) * (r0 - 4 * k)];
+  ctx.lineTo(cx + Math.cos(a1 + tipOut) * (r1 + 3 * k), cy + Math.sin(a1 + tipOut) * (r1 + 3 * k));
+  ctx.lineTo(cx + Math.cos(a1 + tipOut * 0.45) * ((r0 + r1) / 2), cy + Math.sin(a1 + tipOut * 0.45) * ((r0 + r1) / 2));
+  ctx.lineTo(ex, ey);
+  ctx.arc(cx, cy, r0, a1, a0, true);
+  ctx.lineTo(cx + Math.cos(a0 - tipOut) * (r0 - 4 * k), cy + Math.sin(a0 - tipOut) * (r0 - 4 * k));
+  ctx.lineTo(cx + Math.cos(a0 - tipOut * 0.45) * ((r0 + r1) / 2), cy + Math.sin(a0 - tipOut * 0.45) * ((r0 + r1) / 2));
+  ctx.lineTo(cx + Math.cos(a0 - tipOut) * (r1 + 3 * k), cy + Math.sin(a0 - tipOut) * (r1 + 3 * k));
+  ctx.closePath();
+  ctx.fillStyle = css(mix(theme.sky0, theme.sky1, 0.6), 0.96);
+  ctx.fill();
+  ctx.lineWidth = Math.max(0.8, 0.9 * scale);
+  ctx.strokeStyle = css(tint, 0.55);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r1 - 2.5 * k, a0, a1);
+  ctx.moveTo(cx + Math.cos(a1) * (r0 + 2.5 * k), cy + Math.sin(a1) * (r0 + 2.5 * k));
+  ctx.arc(cx, cy, r0 + 2.5 * k, a1, a0, true);
+  ctx.strokeStyle = css(tint, 0.22);
+  ctx.stroke();
+  /** @type {Label} */
+  const label = { id: -1, text, whole: true, mode: 'arc', size, tracking, advances, width, angle: top, radius: radius - (size * 0.06) / R, box: { x: 0, y: 0, w: 0, h: 0 } };
+  paintLabel(ctx, label, view, theme, css(tint, 0.92));
+  ctx.restore();
+}
+
+/**
+ * A small armillary sphere, set between two disks.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} x
+ * @param {number} y
+ * @param {number} r
+ * @param {Theme} theme
+ */
+export function paintArmillary(ctx, x, y, r, theme) {
+  ctx.save();
+  ctx.lineWidth = Math.max(0.8, r / 42);
+  const gold = css(theme.gold, 0.5);
+  const faint = css(theme.parchment, 0.22);
+  ctx.strokeStyle = gold;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, 2 * Math.PI);
+  ctx.stroke();
+  ctx.strokeStyle = faint;
+  for (const [rx, ry, tilt] of [[r, r * 0.32, -0.42], [r, r * 0.32, 0.42], [r * 0.32, r, 0], [r, r * 0.12, 0]]) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, tilt, 0, 2 * Math.PI);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = gold;
+  ctx.beginPath();
+  ctx.ellipse(x, y, r, r * 0.34, -0.42, 0, 2 * Math.PI);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x - r * 0.3, y + r * 1.35);
+  ctx.lineTo(x + r * 0.3, y - r * 1.35);
+  ctx.stroke();
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r * 0.35);
+  g.addColorStop(0, css(theme.gold, 0.9));
+  g.addColorStop(0.25, css(theme.gold, 0.35));
+  g.addColorStop(1, css(theme.gold, 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(x - r * 0.35, y - r * 0.35, r * 0.7, r * 0.7);
+  ctx.restore();
 }

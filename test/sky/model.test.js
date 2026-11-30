@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chartSky } from '../../web/core/sky-map.js';
 import { SkyModel } from '../../web/sky/model.js';
-import { demoHistory, historyOf } from './fixtures.js';
+import { demoHistory, historyOf, pairHistory } from './fixtures.js';
 
 /** @typedef {import('../../web/core/history.js').RepoHistory} RepoHistory */
 
@@ -29,6 +29,11 @@ function snapshot(m) {
     authorFirst: [...m.authorFirst],
     authorTouches: [...m.authorTouches],
     authorFavorite: [...m.authorFavorite],
+    crossings: m.crossings,
+    realmAlive: [...m.realmAlive],
+    authorRealmTouches: [...m.authorRealmTouches],
+    authorHomeRealm: [...m.authorHomeRealm],
+    authorRealmFavorite: [...m.authorRealmFavorite],
   };
 }
 
@@ -70,19 +75,52 @@ function reference(history, n) {
   return { alive, bornAt, diedAt, added, deleted, lit: lit.size, people: new Set(history.commits.slice(0, n).map((c) => c.author)).size };
 }
 
-test('rebuilding at index n equals replaying commits 0..n one at a time', () => {
-  const history = demoHistory();
-  const sky = chartSky(history);
-  const replay = new SkyModel(history, sky);
-  const rebuilt = new SkyModel(history, sky);
-  const checkpoints = new Set([0, 1, 17, 250, 451, 700, history.commits.length]);
-  for (let n = 0; n <= history.commits.length; n++) {
-    if (checkpoints.has(n)) {
-      rebuilt.rebuild(history.commits.length);
-      rebuilt.rebuild(n);
-      assert.deepEqual(snapshot(rebuilt), snapshot(replay), `state at ${n}`);
+for (const [name, make] of /** @type {const} */ ([['demo', demoHistory], ['pair', pairHistory]])) {
+  test(`${name}: rebuilding at index n equals replaying commits 0..n one at a time`, () => {
+    const history = make();
+    const sky = chartSky(history);
+    const replay = new SkyModel(history, sky);
+    const rebuilt = new SkyModel(history, sky);
+    const last = history.commits.length;
+    const checkpoints = new Set([0, 1, 17, 250, 451, 700, Math.floor(last / 2) + 3, last]);
+    for (let n = 0; n <= last; n++) {
+      if (checkpoints.has(n)) {
+        rebuilt.rebuild(last);
+        rebuilt.rebuild(n);
+        assert.deepEqual(snapshot(rebuilt), snapshot(replay), `state at ${n}`);
+      }
+      replay.step();
     }
-    replay.step();
+  });
+}
+
+test('a combined sky counts stars per realm and the commits that cross between realms, as sound counts them', () => {
+  const history = pairHistory();
+  const sky = chartSky(history);
+  const model = new SkyModel(history, sky);
+  for (const n of [0, 200, 900, history.commits.length]) {
+    model.rebuild(n);
+    const expected = reference(history, n);
+    const perRealm = sky.realms.map((r) => [...expected.alive].filter((f) => history.files[f].repo === r.id).length);
+    assert.deepEqual([...model.realmAlive], perRealm, `stars per realm at ${n}`);
+    /** @type {Map<number, number>} */
+    const last = new Map();
+    let crossings = 0;
+    for (const [i, c] of history.commits.slice(0, n).entries()) {
+      const before = last.get(c.author);
+      const crossed = before !== undefined && before !== c.repo;
+      if (crossed) crossings++;
+      assert.equal(model.commitFrom[i], crossed ? before : -1, `commit ${i} came from`);
+      last.set(c.author, /** @type {number} */ (c.repo));
+    }
+    assert.equal(model.crossings, crossings, `crossings at ${n}`);
+  }
+  assert.ok(model.crossings > 0);
+  for (let a = 0; a < history.authors.length; a++) {
+    if (model.authorCommits[a] === 0) continue;
+    const home = model.authorHomeRealm[a];
+    const favourite = model.authorRealmFavorite[a * sky.realms.length + home];
+    assert.equal(sky.constellations[favourite].realm, home, 'an author\'s favourite constellation lies in their home realm');
   }
 });
 

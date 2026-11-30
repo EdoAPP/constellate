@@ -21,16 +21,32 @@ export class SkyModel {
     this.commitStart = new Int32Array(commits.length + 1);
     this.commitAt = new Float64Array(commits.length);
     this.commitAuthor = new Int32Array(commits.length);
+    /** Realm.id of each commit (0 on a single-repository sky) */
+    this.commitRealm = new Int32Array(commits.length);
+    /** 1 when the commit's author last committed to a different realm (any time before): a "full-stack" crossing */
+    this.commitCrossing = new Uint8Array(commits.length);
+    /** for a crossing, the realm the author came from; −1 otherwise */
+    this.commitFrom = new Int32Array(commits.length).fill(-1);
     this.changeFile = new Int32Array(total);
     this.changeFrom = new Int32Array(total).fill(-1);
     this.changeKind = new Uint8Array(total);
     this.changeAdd = new Int32Array(total);
     this.changeDel = new Int32Array(total);
     let k = 0;
+    /** @type {Map<number, number>} */
+    const lastRealm = new Map();
     for (const [i, commit] of commits.entries()) {
       this.commitStart[i] = k;
       this.commitAt[i] = commit.at;
       this.commitAuthor[i] = commit.author;
+      const realm = commit.repo ?? 0;
+      this.commitRealm[i] = realm;
+      const previous = lastRealm.get(commit.author);
+      if (previous !== undefined && previous !== realm) {
+        this.commitCrossing[i] = 1;
+        this.commitFrom[i] = previous;
+      }
+      lastRealm.set(commit.author, realm);
       for (const change of commit.changes) {
         this.changeFile[k] = change.file;
         this.changeKind[k] = KIND[change.kind];
@@ -45,8 +61,11 @@ export class SkyModel {
     const files = history.files.length;
     const authors = history.authors.length;
     const constellations = sky.constellations.length;
+    const realms = Math.max(1, sky.realms.length);
     this.constellationCount = constellations;
+    this.realmCount = realms;
     this.constellationOfFile = sky.constellationOfFile;
+    this.realmOfConstellation = Int32Array.from(sky.constellations, (c) => c.realm);
 
     /** 1 while the file exists */
     this.alive = new Uint8Array(files);
@@ -63,6 +82,7 @@ export class SkyModel {
     this.movedFrom = new Int32Array(files);
 
     this.constellationAlive = new Int32Array(constellations);
+    this.realmAlive = new Int32Array(realms);
     this.authorCommits = new Int32Array(authors);
     this.authorLines = new Float64Array(authors);
     this.authorFirst = new Int32Array(authors);
@@ -70,12 +90,20 @@ export class SkyModel {
     this.authorTouches = new Int32Array(authors * constellations);
     /** the constellation each author has touched most so far, −1 before their first change */
     this.authorFavorite = new Int32Array(authors);
+    /** authorRealmTouches[author * realms + realm] */
+    this.authorRealmTouches = new Int32Array(authors * realms);
+    /** the realm each author has touched most so far, −1 before their first change */
+    this.authorHomeRealm = new Int32Array(authors);
+    /** authorRealmFavorite[author * realms + realm]: their most-touched constellation in that realm, −1 if none */
+    this.authorRealmFavorite = new Int32Array(authors * realms);
 
     /** commits[0 .. index) have been applied */
     this.index = 0;
     this.aliveCount = 0;
     this.litCount = 0;
     this.people = 0;
+    /** commits so far that crossed from one realm to another */
+    this.crossings = 0;
     this.reset();
   }
 
@@ -90,6 +118,10 @@ export class SkyModel {
     this.lastAuthor.fill(-1);
     this.movedFrom.fill(-1);
     this.constellationAlive.fill(0);
+    this.realmAlive.fill(0);
+    this.authorRealmTouches.fill(0);
+    this.authorHomeRealm.fill(-1);
+    this.authorRealmFavorite.fill(-1);
     this.authorCommits.fill(0);
     this.authorLines.fill(0);
     this.authorFirst.fill(-1);
@@ -99,6 +131,7 @@ export class SkyModel {
     this.aliveCount = 0;
     this.litCount = 0;
     this.people = 0;
+    this.crossings = 0;
   }
 
   /** @param {number} index how many commits should be applied */
@@ -120,6 +153,8 @@ export class SkyModel {
       this.authorFirst[author] = i;
     }
     this.authorCommits[author]++;
+    this.crossings += this.commitCrossing[i];
+    const realmRow = author * this.realmCount;
     for (let k = this.commitStart[i], end = this.commitStart[i + 1]; k < end; k++) {
       const file = this.changeFile[k];
       const kind = this.changeKind[k];
@@ -151,6 +186,12 @@ export class SkyModel {
       const count = ++this.authorTouches[row + c];
       const favorite = this.authorFavorite[author];
       if (favorite < 0 || (favorite !== c && count > this.authorTouches[row + favorite])) this.authorFavorite[author] = c;
+      const realm = this.realmOfConstellation[c];
+      const inRealm = ++this.authorRealmTouches[realmRow + realm];
+      const home = this.authorHomeRealm[author];
+      if (home < 0 || (home !== realm && inRealm > this.authorRealmTouches[realmRow + home])) this.authorHomeRealm[author] = realm;
+      const local = this.authorRealmFavorite[realmRow + realm];
+      if (local < 0 || (local !== c && count > this.authorTouches[row + local])) this.authorRealmFavorite[realmRow + realm] = c;
     }
     this.index = i + 1;
   }
@@ -167,9 +208,11 @@ export class SkyModel {
     if (value) {
       if (this.bornAt[file] < 0) this.bornAt[file] = at;
       this.aliveCount++;
+      this.realmAlive[this.realmOfConstellation[c]]++;
       if (this.constellationAlive[c]++ === 0) this.litCount++;
     } else {
       this.aliveCount--;
+      this.realmAlive[this.realmOfConstellation[c]]--;
       if (--this.constellationAlive[c] === 0) this.litCount--;
     }
   }
