@@ -1,0 +1,26 @@
+{
+  "name": "constellate",
+  "version": "0.1.0",
+  "description": "Your git history, charted as a night sky — with music.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "constellate": "bin/constellate.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "fixture": "node scripts/make-fixture.js",
+    "fixture:large": "node scripts/make-fixture.js --commits 14000 --seed 11 --name nebula --out .cache/large.json",
+    "test": "node --test \"test/**/*.test.js\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "pnpm typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
