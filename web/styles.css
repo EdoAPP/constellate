@@ -14,6 +14,12 @@
   --ember: #e76f51;          /* deletions, endings */
   --frost: #a8c5ff;          /* cool accents */
 
+  /* Realm tints: one per repository on a combined sky (realm id order), for labels, tags and chart bands. Quiet accents, never fills. */
+  --realm-0: #a8c5ff;        /* frost */
+  --realm-1: #e8b98a;        /* amber */
+  --realm-2: #9fd4b5;        /* sage */
+  --realm-3: #c9b0ff;        /* lilac */
+
   --panel: rgba(8, 12, 28, 0.72);
   --panel-edge: rgba(242, 232, 213, 0.12);
   --blur: 14px;
