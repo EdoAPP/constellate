@@ -38,7 +38,7 @@ export function mountIntro({ intro, shell, history, enableSound, play, onBegun }
   eyebrow.textContent = 'A sky chart of';
   const title = el('h1', 'intro-title', { id: 'intro-title' });
   title.textContent = repo.name;
-  const nameSize = Math.min(15, 90 / (Math.max(5, repo.name.length) * 0.46));
+  const nameSize = Math.min(20, 90 / (Math.max(5, repo.name.length) * 0.46));
   title.style.setProperty('--title-size', `clamp(44px, ${nameSize.toFixed(2)}vw, 176px)`);
   const range = el('p', 'intro-range');
   range.textContent = hasRange ? formatRange(commits[0].at, commits[commits.length - 1].at) : 'An empty sky';
