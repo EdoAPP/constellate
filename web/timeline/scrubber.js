@@ -2,7 +2,7 @@
 // The scrubber: an aurora of commits per week with the playhead on it. Click or drag to seek.
 import { DAY, WEEK, bandHeights, buildDensity, densityHeights, sampleHeight, smooth, weekIndexAt, yearTicks } from './density.js';
 import { el } from './dom.js';
-import { formatCounter, formatLongDate, formatWeek } from './format.js';
+import { formatCounter, formatLongDate, formatWeekParts } from './format.js';
 import { realmNames } from './realms.js';
 import { clamp, placeTooltip, timeToX, xToTime } from './scale.js';
 
@@ -220,7 +220,7 @@ export function mountScrubber({ host, history, player, onScrub }) {
     }
 
     if (stacked) {
-      stack(still, (r) => tint(r, 0.34), ink, 0.5);
+      stack(still, (r) => tint(r, 0.52), ink, 0.5);
       if (labels) legend(still);
     } else {
       aurora(still, broad, ink, 0.2, 0.02, 0);
@@ -315,9 +315,14 @@ export function mountScrubber({ host, history, player, onScrub }) {
   const showTip = (/** @type {number} */ x) => {
     const time = timeAt(x);
     const week = weekIndexAt(density, time);
-    tip.textContent = density.counts.length
-      ? formatWeek(density.first + week * WEEK, density.counts[week], stacked ? names.map((name, r) => ({ name, count: density.realms[r][week] })) : undefined)
-      : '';
+    tip.textContent = '';
+    if (density.counts.length) {
+      const breakdown = stacked ? names.map((name, r) => ({ name, count: density.realms[r][week] })) : undefined;
+      const { main, split } = formatWeekParts(density.first + week * WEEK, density.counts[week], breakdown);
+      tip.append(main);
+      if (split) tip.append(' ', el('span', 'tl-tip-split'));
+      if (split && tip.lastElementChild) tip.lastElementChild.textContent = split;
+    }
     tip.classList.add('is-visible');
     tip.style.left = `${placeTooltip(x, tip.offsetWidth, host.getBoundingClientRect().left, window.innerWidth)}px`;
   };

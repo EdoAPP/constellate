@@ -71,15 +71,21 @@ export function formatCounter(index, total) {
 }
 
 /**
- * "Week of 3 Mar 2025 · 41 commits", and on a combined sky "… (fms 30 · fms-frontend 11)", leaving out repositories with none.
+ * The tooltip's two halves: "Week of 3 Mar 2025 · 41 commits", and on a combined sky "(fms 30 · fms-frontend 11)",
+ * leaving out repositories with none. The second is "" when there is nothing to split.
  * @param {number} weekStart
  * @param {number} commits
  * @param {{ name: string, count: number }[]} [breakdown]
  */
-export function formatWeek(weekStart, commits, breakdown) {
-  const line = `Week of ${formatShortDate(weekStart)} · ${formatCount(commits, 'commit')}`;
+export function formatWeekParts(weekStart, commits, breakdown) {
   const parts = (breakdown ?? []).filter((part) => part.count > 0).map((part) => `${part.name} ${formatInt(part.count)}`);
-  return parts.length ? `${line} (${parts.join(' · ')})` : line;
+  return { main: `Week of ${formatShortDate(weekStart)} · ${formatCount(commits, 'commit')}`, split: parts.length ? `(${parts.join(' · ')})` : '' };
+}
+
+/** "Week of 3 Mar 2025 · 41 commits (fms 30 · fms-frontend 11)" @param {number} weekStart @param {number} commits @param {{ name: string, count: number }[]} [breakdown] */
+export function formatWeek(weekStart, commits, breakdown) {
+  const { main, split } = formatWeekParts(weekStart, commits, breakdown);
+  return split ? `${main} ${split}` : main;
 }
 
 /** "0.25×", "1×", "8×" @param {number} multiplier */

@@ -512,7 +512,8 @@
   .tl-right { grid-area: right; gap: 0; }
   .tl-scrub,
   .tl-bar.is-combined .tl-scrub { grid-area: scrub; height: 40px; }
-  .tl-tip { white-space: normal; width: max-content; }
+  .tl-tip { bottom: calc(100% + 66px); }
+  .tl-tip-split { display: block; color: var(--parchment-2); }
   .tl-when { width: auto; }
   .tl-date { font-size: 21px; }
   .tl-count { font-size: 10px; margin-top: 3px; }
