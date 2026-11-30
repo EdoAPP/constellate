@@ -161,8 +161,19 @@ export function mountTimeline({ root, intro, history, player, sky, sound }) {
     try {
       shutter();
       const blob = await sky.postcard();
+      const filename = postcardFilename(history.repo.name, date);
+      const downloads = await hostDownloads();
+      if (downloads) {
+        try {
+          await downloads.save({ filename, data: blob });
+          void notes.toast('Postcard saved');
+        } catch (error) {
+          if (/** @type {{ code?: string }} */ (error)?.code !== 'declined') void notes.toast('Could not save the postcard');
+        }
+        return;
+      }
       const url = URL.createObjectURL(blob);
-      const link = el('a', '', { href: url, download: postcardFilename(history.repo.name, date) });
+      const link = el('a', '', { href: url, download: filename });
       document.body.append(link);
       link.click();
       link.remove();
@@ -173,6 +184,17 @@ export function mountTimeline({ root, intro, history, player, sky, sound }) {
     } finally {
       saving = false;
       postcardButton.removeAttribute('aria-busy');
+    }
+  }
+  // Inside a claude.ai artifact the sandbox blocks <a download>; the host's downloads capability saves instead.
+  /** @returns {Promise<{ save: (request: { filename: string, data: Blob }) => Promise<unknown> } | null>} */
+  async function hostDownloads() {
+    const host = /** @type {any} */ (window).claude;
+    if (typeof host?.use !== 'function') return null;
+    try {
+      return await host.use('downloads');
+    } catch {
+      return null;
     }
   }
   function shutter() {
