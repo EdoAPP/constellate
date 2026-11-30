@@ -244,7 +244,6 @@ export function mountSky({ canvas, hud, history, player }) {
       overlay.destroy();
     },
   };
-  Object.defineProperty(handle, 'debug', { value: { scene, model, layout, sky } });
   return handle;
 }
 

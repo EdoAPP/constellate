@@ -567,7 +567,7 @@ export class Scene {
     for (let d = 0; d < dirHeat.length; d++) {
       const h = dirHeat[d];
       if (h < 0.05) continue;
-      ctx.globalAlpha = Math.min(0.5, 0.1 * h);
+      ctx.globalAlpha = Math.min(0.38, 0.09 * h);
       fx.draw(ctx, 0, dirFamily[d], this.view.cx + dirX[d] * R, this.view.cy - dirY[d] * R, (dirSpread[d] * R * 3 + 16 * scale) * (1 + 0.12 * Math.min(h, 4)), dpr);
     }
 

@@ -189,6 +189,7 @@ export class Hud {
     for (const [a, entry] of this.legendRows) {
       if (!visible.has(a)) {
         entry.row.classList.add('is-gone');
+        entry.row.setAttribute('aria-hidden', 'true');
         entry.rank = -1;
       }
     }
@@ -208,6 +209,7 @@ export class Hud {
         if (animate) requestAnimationFrame(() => row.classList.remove('is-new'));
       }
       entry.row.classList.remove('is-gone');
+      entry.row.removeAttribute('aria-hidden');
       entry.rank = rank;
       entry.row.style.transform = `translateY(${rank * 100}%)`;
       entry.count.textContent = number.format(m.authorCommits[a]);
