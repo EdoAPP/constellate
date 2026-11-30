@@ -8,6 +8,7 @@
  * @property {number} group     constellation id; distinct groups are preferred within a burst
  * @property {number} voices    voices the note needs (a chord needs several)
  * @property {number} duration  seconds the note rings
+ * @property {number} [lane]    realm on a combined sky; busy lanes may not starve quiet ones
  */
 
 /**
@@ -66,7 +67,7 @@ export class Scheduler {
     this._sounding = [];
     /** @type {Set<Slot>} */
     this._dispatched = new Set();
-    /** @type {{ group: number, at: number }[]} */
+    /** @type {{ group: number, lane: number, at: number }[]} */
     this._recent = [];
     /** @type {number[]} */
     this._onsets = [];
@@ -111,9 +112,9 @@ export class Scheduler {
     const inbox = this._inbox;
     this._inbox = [];
     this._prune(now);
-    const recentGroups = new Set(this._recent.map((r) => r.group));
+    const recentGroups = new Set(this._recent.filter((r) => r.at > now - 1).map((r) => r.group));
     const budget = Math.min(this.maxBurst, Math.floor(this._tokensBy(start + this.spread)));
-    const chosen = pick(inbox, Math.max(0, budget), recentGroups);
+    const chosen = pick(inbox, Math.max(0, budget), recentGroups, this._recent.map((r) => r.lane));
     chosen.sort((a, b) => a.index - b.index);
     result.dropped = inbox.length - chosen.length;
 
@@ -130,7 +131,7 @@ export class Scheduler {
       }
       previous = at;
       result.scheduled.push(slot);
-      this._recent.push({ group: c.group, at });
+      this._recent.push({ group: c.group, lane: c.lane ?? 0, at });
     }
     return result;
   }
@@ -140,13 +141,14 @@ export class Scheduler {
    * @param {number} at
    * @param {number} voices
    * @param {number} duration
+   * @param {{ counted?: boolean }} [options]  counted: uses up the note-on rate, and is refused when none is left
    * @returns {{ slot: Slot | null, steals: Slot[] }}
    */
-  reserve(at, voices, duration) {
+  reserve(at, voices, duration, options = {}) {
     /** @type {Slot[]} */
     const steals = [];
     const time = Math.max(at, this._lastAt + MIN_GAP);
-    const slot = this._place(-1, time, voices, duration, steals, false);
+    const slot = this._place(-1, time, voices, duration, steals, options.counted ?? false);
     return { slot, steals };
   }
 
@@ -195,7 +197,7 @@ export class Scheduler {
 
   /** @param {number} now */
   _prune(now) {
-    this._recent = this._recent.filter((r) => r.at > now - 1);
+    this._recent = this._recent.filter((r) => r.at > now - 2);
     while (this._onsets.length && this._onsets[0] <= now - 2) this._onsets.shift();
   }
 
@@ -245,22 +247,46 @@ export class Scheduler {
 
 /**
  * The biggest and most distinct candidates: each pick prefers a constellation not yet heard in this burst or the
- * last second.
+ * last second. With several lanes (realms), each pick also favours the lane furthest below its fair share of recent
+ * notes, where a lane's fair share grows with the square root of how many commits it brought; so the busier realm
+ * still leads, but the quieter one keeps its voice. With one lane the lane terms are equal for everyone.
  * @param {Candidate[]} candidates
  * @param {number} n
  * @param {Set<number>} recentGroups
+ * @param {number[]} [recentLanes]  lanes of the notes chosen over the last two seconds
  */
-export function pick(candidates, n, recentGroups) {
+export function pick(candidates, n, recentGroups, recentLanes = []) {
   const left = candidates.slice();
   /** @type {Candidate[]} */
   const chosen = [];
   const groups = new Set();
+  /** @type {Map<number, number>} */
+  const arrivals = new Map();
+  for (const c of candidates) arrivals.set(c.lane ?? 0, (arrivals.get(c.lane ?? 0) ?? 0) + 1);
+  const several = arrivals.size > 1;
+  /** @type {Map<number, number>} */
+  const fair = new Map();
+  /** @type {Map<number, number>} */
+  const heard = new Map();
+  if (several) {
+    let total = 0;
+    for (const count of arrivals.values()) total += Math.sqrt(count);
+    for (const [lane, count] of arrivals) fair.set(lane, Math.sqrt(count) / total);
+    for (const lane of recentLanes) heard.set(lane, (heard.get(lane) ?? 0) + 1);
+  }
+  let heardTotal = recentLanes.length;
+  const lanes = new Set();
   while (chosen.length < n && left.length) {
     let best = 0;
     let bestScore = -Infinity;
     for (let k = 0; k < left.length; k++) {
       const c = left[k];
-      const score = c.weight + (groups.has(c.group) ? 0 : 0.35) + (recentGroups.has(c.group) ? 0 : 0.15);
+      let score = c.weight + (groups.has(c.group) ? 0 : 0.35) + (recentGroups.has(c.group) ? 0 : 0.15);
+      if (several) {
+        const lane = c.lane ?? 0;
+        const share = heardTotal > 0 ? (heard.get(lane) ?? 0) / heardTotal : 0;
+        score += 1.5 * ((fair.get(lane) ?? 0) - share) + (lanes.has(lane) ? 0 : 0.3);
+      }
       if (score > bestScore) {
         best = k;
         bestScore = score;
@@ -269,6 +295,9 @@ export function pick(candidates, n, recentGroups) {
     const [c] = left.splice(best, 1);
     chosen.push(c);
     groups.add(c.group);
+    lanes.add(c.lane ?? 0);
+    heard.set(c.lane ?? 0, (heard.get(c.lane ?? 0) ?? 0) + 1);
+    heardTotal++;
   }
   return chosen;
 }
