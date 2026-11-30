@@ -2,7 +2,8 @@
 // The postcard: the sky as it stands, printed as an antique chart with a cartouche, legends, a graduated border and a
 // compass rose. Drawn offscreen at its own size, independent of the viewport.
 import { hash32, rng } from '../core/random.js';
-import { layoutLabels, mix, paintFrame, paintLabel } from './chart.js';
+import { arrange, diskView } from './arrangement.js';
+import { layoutLabels, mix, paintArmillary, paintFrame, paintLabel, paintRibbon, realmTint } from './chart.js';
 import { formatDay } from './hud.js';
 import { FAMILY_NAMES, FAMILY_RGB, css, familyOf } from './palette.js';
 
@@ -41,6 +42,10 @@ export async function renderPostcard({ history, sky, model, scene, theme, width 
   const inner = margin + band;
 
   paintGround(ctx, W, H, theme, history.repo.name);
+  if (sky.realms.length > 1) {
+    paintDoubleMap(ctx, { history, sky, model, scene, theme }, W, H, u, margin, band);
+    return encode(canvas);
+  }
 
   // The chart sits on the left, the legends in a column on the right.
   const column = 900 * u;
@@ -58,7 +63,7 @@ export async function renderPostcard({ history, sky, model, scene, theme, width 
     paintLabel(ctx, label, view, theme, css(theme.parchment));
   }
   ctx.globalAlpha = 1;
-  scene.paintStill(ctx, view);
+  scene.paintStill(ctx, { cx: view.cx, cy: view.cy, R, centers: [{ x: 0, y: 0 }], joints: [] });
 
   paintBorder(ctx, W, H, margin, band, theme, u);
   paintRose(ctx, inner + 190 * u, H - inner - 190 * u, 120 * u, theme);
@@ -86,7 +91,70 @@ export async function renderPostcard({ history, sky, model, scene, theme, width 
   ctx.fillStyle = css(theme.parchment, 0.55);
   ctx.fillText(`Charted by Constellate · ${formatDay(Date.now() / 1000)}`, x1, H - inner - 34 * u);
 
+  return encode(canvas);
+}
+
+/** @param {HTMLCanvasElement} canvas @returns {Promise<Blob>} */
+function encode(canvas) {
   return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The postcard could not be encoded.'))), 'image/png'));
+}
+
+/**
+ * Several repositories as the double map of an old atlas: the hemispheres side by side under a central cartouche,
+ * each with its own legend in the upper corner beside it, an armillary between them and the astronomers below.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {{ history: RepoHistory, sky: SkyMap, model: SkyModel, scene: Scene, theme: Theme }} sky
+ * @param {number} W
+ * @param {number} H
+ * @param {number} u
+ * @param {number} margin
+ * @param {number} band
+ */
+function paintDoubleMap(ctx, { history, sky, model, scene, theme }, W, H, u, margin, band) {
+  const inner = margin + band;
+  const top = inner + 500 * u;
+  const bottom = inner + 245 * u;
+  const frame = arrange(sky.realms.length, W, H, { top, bottom, margin: 0 });
+  const fit = Math.min(1, (W - 2 * inner - 80 * u) / (frame.R * (frame.centers.length > 1 ? Math.max(...frame.centers.map((c) => Math.abs(c.x))) * 2 + 2.2 : 2.2)));
+  frame.R *= fit;
+  for (const realm of sky.realms) {
+    const view = diskView(frame, realm.id, W, H);
+    const halo = ctx.createRadialGradient(view.cx, view.cy, view.R * 0.3, view.cx, view.cy, view.R * 1.4);
+    halo.addColorStop(0, css(theme.sky1, 0.6));
+    halo.addColorStop(1, css(theme.sky1, 0));
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, W, H);
+  }
+  for (const realm of sky.realms) {
+    const view = diskView(frame, realm.id, W, H);
+    paintFrame(ctx, view, sky, theme, { line: Math.max(1, 1.1 * u), realm: realm.id });
+    for (const label of layoutLabels(ctx, sky, view, theme, realm.id)) {
+      ctx.globalAlpha = scene.shownIn[label.id] > 0 ? 0.85 : 0.35;
+      paintLabel(ctx, label, view, theme, css(theme.parchment));
+    }
+    ctx.globalAlpha = 1;
+    paintRibbon(ctx, view, realm.name, realmTint(theme, realm.id), theme);
+  }
+  for (const joint of frame.joints) paintArmillary(ctx, frame.cx + joint.x * frame.R, frame.cy - joint.y * frame.R, frame.R * 0.11, theme);
+  scene.paintStill(ctx, frame);
+
+  paintBorder(ctx, W, H, margin, band, theme, u);
+  const mid = W / 2;
+  paintCartouche(ctx, history, model, theme, mid - 560 * u, mid + 560 * u, inner + 46 * u, u, sky);
+  const corner = (/** @type {number} */ r, /** @type {number} */ x0, /** @type {number} */ x1) => {
+    const realm = sky.realms[r];
+    if (realm) paintConstellations(ctx, sky, scene, theme, x0, x1, inner + 110 * u, u, { realm: r, title: realm.name.toUpperCase(), color: realmTint(theme, r), max: 8 });
+  };
+  corner(0, inner + 70 * u, mid - 640 * u);
+  corner(1, mid + 640 * u, W - inner - 70 * u);
+  paintAuthors(ctx, history, model, scene, theme, mid - 700 * u, mid + 700 * u, H - inner - 232 * u, u, 4);
+  paintRose(ctx, inner + 150 * u, H - inner - 150 * u, 92 * u, theme);
+  paintFamilies(ctx, history, model, theme, mid - 700 * u, mid + 700 * u, H - inner - 36 * u, u);
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `italic 400 ${26 * u}px ${theme.fontDisplay}`;
+  ctx.fillStyle = css(theme.parchment, 0.55);
+  ctx.fillText(`Charted by Constellate · ${formatDay(Date.now() / 1000)}`, W - inner - 60 * u, H - inner - 40 * u);
 }
 
 /**
@@ -263,12 +331,14 @@ function paintRose(ctx, cx, cy, r, theme) {
  * @param {number} x1
  * @param {number} y
  * @param {number} u
+ * @param {SkyMap} [sky]  on a combined sky, adds a line of stars per repository
  * @returns {number} the bottom
  */
-function paintCartouche(ctx, history, model, theme, x0, x1, y, u) {
+function paintCartouche(ctx, history, model, theme, x0, x1, y, u, sky) {
   const top = y;
   const mid = (x0 + x1) / 2;
-  const height = 400 * u;
+  const perRealm = sky && sky.realms.length > 1 ? sky.realms : null;
+  const height = (perRealm ? 440 : 400) * u;
   ctx.fillStyle = css(theme.sky0, 0.55);
   ctx.fillRect(x0, top, x1 - x0, height);
   ctx.strokeStyle = css(theme.gold, 0.7);
@@ -306,6 +376,29 @@ function paintCartouche(ctx, history, model, theme, x0, x1, y, u) {
   ctx.fillStyle = css(theme.parchment, 0.85);
   const totals = `${number.format(index)} ${index === 1 ? 'commit' : 'commits'} · ${number.format(model.people)} ${model.people === 1 ? 'person' : 'people'} · ${number.format(model.aliveCount)} ${model.aliveCount === 1 ? 'star' : 'stars'}`;
   ctx.fillText(totals, mid, top + 340 * u);
+  if (perRealm) {
+    ctx.font = `400 ${21 * u}px ${theme.fontMono}`;
+    const parts = perRealm.map((r) => ({ name: r.name, text: ` ${number.format(model.realmAlive[r.id] ?? 0)} stars`, tint: realmTint(theme, r.id) }));
+    const sep = '   ·   ';
+    const widths = parts.map((p) => ctx.measureText(p.name).width + ctx.measureText(p.text).width);
+    const total = widths.reduce((a, b) => a + b, 0) + ctx.measureText(sep).width * (parts.length - 1);
+    let x = mid - total / 2;
+    ctx.textAlign = 'left';
+    parts.forEach((p, i) => {
+      ctx.fillStyle = css(p.tint, 0.95);
+      ctx.fillText(p.name, x, top + 390 * u);
+      x += ctx.measureText(p.name).width;
+      ctx.fillStyle = css(theme.parchment, 0.7);
+      ctx.fillText(p.text, x, top + 390 * u);
+      x += ctx.measureText(p.text).width;
+      if (i < parts.length - 1) {
+        ctx.fillStyle = css(theme.parchment, 0.35);
+        ctx.fillText(sep, x, top + 390 * u);
+        x += ctx.measureText(sep).width;
+      }
+    });
+    ctx.textAlign = 'center';
+  }
   return top + height;
 }
 
@@ -340,13 +433,13 @@ function spaced(ctx, text, cx, y, tracking) {
  * @param {number} u
  * @param {Theme} theme
  */
-function heading(ctx, title, x0, x1, y, u, theme) {
-  ctx.fillStyle = css(theme.gold, 0.85);
+function heading(ctx, title, x0, x1, y, u, theme, color = theme.gold) {
+  ctx.fillStyle = css(color, 0.85);
   ctx.font = `600 ${22 * u}px ${theme.fontDisplay}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
   spaced(ctx, title, (x0 + x1) / 2, y, 0.32);
-  ctx.strokeStyle = css(theme.gold, 0.35);
+  ctx.strokeStyle = css(color, 0.35);
   ctx.lineWidth = 1 * u;
   const w = ctx.measureText(title).width * 1.4 + 60 * u;
   ctx.beginPath();
@@ -367,11 +460,15 @@ function heading(ctx, title, x0, x1, y, u, theme) {
  * @param {number} x1
  * @param {number} y
  * @param {number} u
+ * @param {{ realm?: number, title?: string, color?: import('./palette.js').Rgb, max?: number }} [options]  realm: only its
+ *   constellations, named without the repository prefix
  */
-function paintConstellations(ctx, sky, scene, theme, x0, x1, y, u) {
-  heading(ctx, 'CONSTELLATIONS', x0, x1, y, u, theme);
-  const ranked = sky.constellations.filter((c) => scene.shownIn[c.id] > 0).sort((a, b) => scene.shownIn[b.id] - scene.shownIn[a.id] || (a.key < b.key ? -1 : 1));
-  const rows = ranked.slice(0, 10);
+function paintConstellations(ctx, sky, scene, theme, x0, x1, y, u, options = {}) {
+  const realm = options.realm ?? -1;
+  heading(ctx, options.title ?? 'CONSTELLATIONS', x0, x1, y, u, theme, options.color);
+  const prefix = realm >= 0 && sky.realms.length > 1 ? `${sky.realms[realm].name}/` : '';
+  const ranked = sky.constellations.filter((c) => scene.shownIn[c.id] > 0 && (realm < 0 || c.realm === realm)).sort((a, b) => scene.shownIn[b.id] - scene.shownIn[a.id] || (a.key < b.key ? -1 : 1));
+  const rows = ranked.slice(0, options.max ?? 10);
   const half = Math.ceil(rows.length / 2);
   const gap = 40 * u;
   const colWidth = (x1 - x0 - gap) / 2;
@@ -385,7 +482,7 @@ function paintConstellations(ctx, sky, scene, theme, x0, x1, y, u) {
     ctx.textAlign = 'left';
     ctx.font = `500 ${27 * u}px ${theme.fontDisplay}`;
     ctx.fillStyle = css(theme.parchment, 0.92);
-    const name = c.key === '.' ? 'the pole' : c.key;
+    const name = c.span === 0 ? 'the pole' : c.key.startsWith(prefix) ? c.key.slice(prefix.length) : c.key;
     const countText = number.format(scene.shownIn[c.id]);
     ctx.font = `400 ${20 * u}px ${theme.fontMono}`;
     const countWidth = ctx.measureText(countText).width;
@@ -416,19 +513,20 @@ function paintConstellations(ctx, sky, scene, theme, x0, x1, y, u) {
  * @param {number} x1
  * @param {number} y
  * @param {number} u
+ * @param {number} [columns]
  */
-function paintAuthors(ctx, history, model, scene, theme, x0, x1, y, u) {
+function paintAuthors(ctx, history, model, scene, theme, x0, x1, y, u, columns = 2) {
   heading(ctx, 'ASTRONOMERS', x0, x1, y, u, theme);
   const ranked = history.authors.filter((a) => model.authorCommits[a.id] > 0).sort((a, b) => model.authorCommits[b.id] - model.authorCommits[a.id] || model.authorFirst[a.id] - model.authorFirst[b.id]);
   const rows = ranked.slice(0, 8);
-  const half = Math.ceil(rows.length / 2);
+  const perColumn = Math.max(1, Math.ceil(rows.length / columns));
   const gap = 40 * u;
-  const colWidth = (x1 - x0 - gap) / 2;
+  const colWidth = (x1 - x0 - gap * (columns - 1)) / columns;
   let bottom = y;
   rows.forEach((a, i) => {
-    const col = i < half ? 0 : 1;
+    const col = Math.floor(i / perColumn);
     const left = x0 + col * (colWidth + gap);
-    const rowY = y + 60 * u + (i % half) * 48 * u;
+    const rowY = y + 60 * u + (i % perColumn) * 48 * u;
     scene.paintComet(ctx, a.id, left + 70 * u, rowY - 9 * u, 64 * u);
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';

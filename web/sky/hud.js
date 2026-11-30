@@ -29,6 +29,17 @@ function el(tag, className, text) {
   return node;
 }
 
+/**
+ * Positions a legend row by its rank: CSS lays ranks out in one column, or two on a combined sky.
+ * @param {HTMLElement} row
+ * @param {number} rank
+ */
+function place(row, rank) {
+  row.style.setProperty('--rank', String(rank));
+  row.style.setProperty('--col', String(Math.floor(rank / 4)));
+  row.style.setProperty('--row', String(rank % 4));
+}
+
 /** @param {number} at unix seconds */
 export function formatDay(at) {
   return day.format(new Date(at * 1000));
@@ -55,7 +66,9 @@ export class Hud {
     this.model = model;
     this.colors = history.authors.map((a) => css(authorRgb(a.name)));
 
-    this.box = el('div', 'sky-hud');
+    /** several repositories charted together */
+    this.combined = (history.repos?.length ?? 0) > 1;
+    this.box = el('div', this.combined ? 'sky-hud is-combined' : 'sky-hud');
     const title = el('header', 'sky-title');
     const heading = el('h1', 'sky-heading');
     heading.append(el('span', 'sky-the', 'The '), el('span', 'sky-name', history.repo.name), el('span', 'sky-word', ' sky'));
@@ -68,6 +81,25 @@ export class Hud {
     this.peopleUnit = el('span', 'sky-unit');
     this.counts.append(this.stars, this.starsUnit, el('span', 'sky-dot', ' · '), this.lit, this.litUnit, el('span', 'sky-dot', ' · '), this.people, this.peopleUnit);
     title.append(heading, this.counts);
+    /** @type {{ count: HTMLElement }[]} */
+    this.realmCounts = [];
+    this.crossingCount = el('span', 'sky-count');
+    if (this.combined) {
+      const realms = el('p', 'sky-realms');
+      for (const [r, repo] of (history.repos ?? []).entries()) {
+        const item = el('span', 'sky-realm');
+        item.style.setProperty('--tint', `var(--realm-${r % 4})`);
+        const count = el('span', 'sky-count');
+        item.append(el('span', 'sky-realm-name', repo.name), count);
+        realms.append(item);
+        this.realmCounts.push({ count });
+      }
+      const crossings = el('span', 'sky-realm sky-crossings');
+      crossings.title = 'commits whose author last worked in the other repository';
+      crossings.append(el('span', 'sky-cross-mark', '⇄'), this.crossingCount, el('span', 'sky-unit', ' crossings'));
+      realms.append(crossings);
+      title.append(realms);
+    }
     this.ticker = el('ol', 'sky-ticker');
     this.ticker.setAttribute('aria-label', 'Latest commits');
     title.append(this.ticker);
@@ -144,6 +176,8 @@ export class Hud {
     this.litUnit.textContent = m.litCount === 1 ? ' constellation lit' : ' constellations lit';
     this.people.textContent = number.format(m.people);
     this.peopleUnit.textContent = m.people === 1 ? ' person so far' : ' people so far';
+    for (const [r, { count }] of this.realmCounts.entries()) count.textContent = number.format(m.realmAlive[r] ?? 0);
+    this.crossingCount.textContent = number.format(m.crossings);
     this.countsStale = false;
   }
 
@@ -157,6 +191,16 @@ export class Hud {
     const item = el('li', 'sky-tick');
     const who = el('span', 'sky-tick-who', author.name);
     who.style.color = this.colors[commit.author];
+    if (this.combined) {
+      const realm = commit.repo ?? 0;
+      const tag = el('span', 'sky-tick-repo', this.history.repos?.[realm]?.name ?? '');
+      tag.style.setProperty('--tint', `var(--realm-${realm % 4})`);
+      if (this.model.commitCrossing[index]) {
+        tag.classList.add('is-crossing');
+        tag.title = 'crossed over from the other repository';
+      }
+      item.append(tag);
+    }
     item.append(who, el('span', 'sky-tick-subject', tickerSubject(commit.subject, commit.pr)));
     if (commit.pr !== null) item.append(el('span', 'sky-tick-pr', `#${commit.pr}`));
     item.title = commit.subject;
@@ -201,7 +245,7 @@ export class Hud {
         dot.style.setProperty('--c', this.colors[a]);
         const count = el('span', 'sky-person-count');
         row.append(dot, el('span', 'sky-person-name', this.history.authors[a].name), count);
-        row.style.transform = `translateY(${rank * 100}%)`;
+        place(row, rank);
         if (animate) row.classList.add('is-new');
         this.legendList.append(row);
         entry = { row, count, rank };
@@ -211,7 +255,7 @@ export class Hud {
       entry.row.classList.remove('is-gone');
       entry.row.removeAttribute('aria-hidden');
       entry.rank = rank;
-      entry.row.style.transform = `translateY(${rank * 100}%)`;
+      place(entry.row, rank);
       entry.count.textContent = number.format(m.authorCommits[a]);
     });
     if (!animate) {
@@ -222,7 +266,7 @@ export class Hud {
         }
       }
     }
-    this.legendList.style.height = `calc(${Math.min(LEGEND_SIZE, ranked.length)} * var(--sky-legend-row))`;
+    this.legendList.style.setProperty('--rows', String(Math.min(LEGEND_SIZE, ranked.length)));
     const rest = ranked.length - LEGEND_SIZE;
     this.more.textContent = rest > 0 ? `and ${number.format(rest)} more` : '';
     this.legend.classList.toggle('is-empty', ranked.length === 0);
@@ -289,6 +333,16 @@ export class Hud {
 
   hideTip() {
     this.tip.hidden = true;
+  }
+
+  /** How far down from the top of the viewport the overlay's title, ticker and legend reach, in CSS px. */
+  reserveTop() {
+    let bottom = 0;
+    for (const node of [this.box.querySelector('.sky-title'), this.ticker, this.legend]) {
+      if (!(node instanceof HTMLElement) || node.offsetParent === null) continue;
+      bottom = Math.max(bottom, node.getBoundingClientRect().bottom);
+    }
+    return Math.ceil(bottom + 10);
   }
 
   destroy() {

@@ -20,9 +20,15 @@ const MERGE_WINDOW = 0.3;
  */
 
 export class Flights {
-  /** @param {number} constellations */
-  constructor(constellations) {
+  /**
+   * @param {number} constellations
+   * @param {number} [realms]
+   */
+  constructor(constellations, realms = 1) {
     this.constellations = constellations;
+    /** each realm's pole, world units: where a big commit's comet strikes */
+    this.poleX = new Float32Array(Math.max(1, realms));
+    this.poleY = new Float32Array(Math.max(1, realms));
 
     this.cometLive = new Uint8Array(MAX_COMETS);
     this.cometAuthor = new Int32Array(MAX_COMETS);
@@ -34,6 +40,11 @@ export class Flights {
     this.cometSumY = new Float64Array(MAX_COMETS);
     this.cometBend = new Float32Array(MAX_COMETS);
     this.cometBig = new Uint8Array(MAX_COMETS);
+    this.cometRealm = new Int32Array(MAX_COMETS);
+    /** 1 for a comet crossing from one realm to another: it arcs high and shimmers */
+    this.cometCross = new Uint8Array(MAX_COMETS);
+    /** the realm a crossing comet came from */
+    this.cometFrom = new Int32Array(MAX_COMETS);
     /** @type {number[][]} FileNode ids each comet will strike */
     this.cometTargets = Array.from({ length: MAX_COMETS }, () => /** @type {number[]} */ ([]));
     /** cometSectors[comet * constellations + c] is 1 when a big commit on the comet touched constellation c */
@@ -53,6 +64,7 @@ export class Flights {
     this.waveLive = new Uint8Array(MAX_WAVES);
     this.waveStart = new Float64Array(MAX_WAVES);
     this.waveAuthor = new Int32Array(MAX_WAVES);
+    this.waveRealm = new Int32Array(MAX_WAVES);
     this.waveSectors = new Uint8Array(MAX_WAVES * constellations);
     this.clear();
   }
@@ -68,19 +80,31 @@ export class Flights {
   }
 
   /**
-   * Sends a commit's comet: a new one, or a ride on one already flying.
+   * @param {ArrayLike<number>} x  each realm's pole, world units
+   * @param {ArrayLike<number>} y
+   */
+  setPoles(x, y) {
+    this.poleX.set(x);
+    this.poleY.set(y);
+  }
+
+  /**
+   * Sends a commit's comet: a new one, or a ride on one already flying to the same realm. A crossing never rides.
    * @param {number} now
    * @param {number} author
-   * @param {number} homeX
+   * @param {number} realm  the commit's realm
+   * @param {number} homeX  where the comet sets out, world units
    * @param {number} homeY
    * @param {ArrayLike<number>} files   FileNode ids touched
    * @param {number} count             how many of `files` to use
-   * @param {ArrayLike<number>} x      star positions
+   * @param {ArrayLike<number>} x      star positions, world units
    * @param {ArrayLike<number>} y
    * @param {Int32Array} constellationOf
-   * @returns {number} the comet used
+   * @param {number} [from]  for a crossing, the realm the author comes from; −1 otherwise
+   * @param {boolean} [special]  a crossing with the full ceremony: its own comet, arcing high over the gap
+   * @returns {number} the comet used, or −1 when every comet is busy elsewhere (then nothing was launched)
    */
-  launch(now, author, homeX, homeY, files, count, x, y, constellationOf) {
+  launch(now, author, realm, homeX, homeY, files, count, x, y, constellationOf, from = -1, special = false) {
     let comet = -1;
     let youngest = -1;
     let free = -1;
@@ -89,9 +113,11 @@ export class Flights {
         if (free < 0) free = j;
         continue;
       }
+      if (this.cometRealm[j] !== realm || this.cometCross[j]) continue;
       if (youngest < 0 || this.cometStart[j] > this.cometStart[youngest]) youngest = j;
-      if (this.cometAuthor[j] === author && now - this.cometStart[j] < MERGE_WINDOW && (comet < 0 || this.cometStart[j] > this.cometStart[comet])) comet = j;
+      if (!special && this.cometAuthor[j] === author && now - this.cometStart[j] < MERGE_WINDOW && (comet < 0 || this.cometStart[j] > this.cometStart[comet])) comet = j;
     }
+    if (special) comet = -1;
     if (comet < 0 && free >= 0) {
       comet = free;
       this.cometLive[comet] = 1;
@@ -103,11 +129,15 @@ export class Flights {
       this.cometSumY[comet] = 0;
       this.cometBend[comet] = (Math.random() - 0.5) * 0.7;
       this.cometBig[comet] = 0;
+      this.cometRealm[comet] = realm;
+      this.cometCross[comet] = special ? 1 : 0;
+      this.cometFrom[comet] = from;
       this.cometTargets[comet].length = 0;
       this.cometSectors.fill(0, comet * this.constellations, (comet + 1) * this.constellations);
       this.cometDuration[comet] = 1.15;
     }
     if (comet < 0) comet = youngest;
+    if (comet < 0) return -1;
     const targets = this.cometTargets[comet];
     for (let i = 0; i < count; i++) {
       const f = files[i];
@@ -122,9 +152,30 @@ export class Flights {
     }
     if (this.cometStart[comet] === now) {
       const [tx, ty] = this.target(comet);
-      this.cometDuration[comet] = 0.95 + 0.3 * Math.hypot(tx - homeX, ty - homeY);
+      const distance = Math.hypot(tx - homeX, ty - homeY);
+      if (this.cometCross[comet]) {
+        // Over the gap, not through it: bend towards the sky above both disks.
+        this.cometBend[comet] = 0.62 * (Math.sign(tx - homeX) || 1);
+        this.cometDuration[comet] = 1.7 + 0.18 * distance;
+      } else {
+        this.cometDuration[comet] = 0.95 + 0.3 * distance;
+      }
     }
     return comet;
+  }
+
+  /**
+   * Strikes stars without a comet, for the rare commit that finds every comet busy in other realms.
+   * @param {number} now
+   * @param {number} author
+   * @param {ArrayLike<number>} files
+   * @param {number} count
+   * @param {ArrayLike<number>} x
+   * @param {ArrayLike<number>} y
+   * @param {FlightHooks} hooks
+   */
+  scatter(now, author, files, count, x, y, hooks) {
+    for (let i = 0; i < count; i++) this.spark(now, author, files[i], x[files[i]], y[files[i]], 0.1 + Math.random() * 0.3, false, hooks);
   }
 
   /**
@@ -134,7 +185,7 @@ export class Flights {
    */
   target(j) {
     const n = this.cometTargets[j].length;
-    if (this.cometBig[j] || n === 0) return [0, 0];
+    if (this.cometBig[j] || n === 0) return [this.poleX[this.cometRealm[j]], this.poleY[this.cometRealm[j]]];
     return [this.cometSumX[j] / n, this.cometSumY[j] / n];
   }
 
@@ -172,7 +223,8 @@ export class Flights {
       if (this.cometBig[j]) {
         this.startWave(now, author, j);
         for (const f of targets) {
-          const r = Math.hypot(x[f], y[f]);
+          const realm = this.cometRealm[j];
+          const r = Math.hypot(x[f] - this.poleX[realm], y[f] - this.poleY[realm]);
           this.spark(now, author, f, 0, 0, Math.min(1, r) * WAVE_SECONDS * 0.92, false, hooks);
         }
       } else {
@@ -242,6 +294,7 @@ export class Flights {
     this.waveLive[w] = 1;
     this.waveStart[w] = now;
     this.waveAuthor[w] = author;
+    this.waveRealm[w] = this.cometRealm[comet];
     const n = this.constellations;
     this.waveSectors.set(this.cometSectors.subarray(comet * n, (comet + 1) * n), w * n);
   }
