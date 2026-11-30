@@ -1,1 +1,242 @@
-/* Styles for #hud and anything else the sky piece renders in the DOM. */
+/* The sky's overlay: title, counts and ticker (top left), author legend (top right), tooltips. */
+.sky-hud {
+  --sky-legend-row: 24px;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: var(--parchment);
+}
+
+.sky-title {
+  position: absolute;
+  top: var(--gutter);
+  left: var(--gutter);
+  max-width: min(420px, 40vw);
+}
+
+.sky-heading {
+  margin: 0;
+  font: 400 clamp(26px, 2.6vw, 38px) / 1 var(--font-display);
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 24px rgba(4, 6, 13, 0.9);
+}
+
+.sky-the,
+.sky-word {
+  font-style: italic;
+  color: var(--parchment-2);
+}
+
+.sky-name {
+  font-weight: 500;
+}
+
+.sky-counts {
+  margin: 10px 0 0;
+  font: 400 11px / 1.4 var(--font-mono);
+  letter-spacing: 0.04em;
+  color: var(--parchment-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.sky-count {
+  color: var(--parchment);
+}
+
+.sky-dot {
+  color: var(--parchment-3);
+}
+
+.sky-ticker {
+  position: relative;
+  height: calc(4 * 24px);
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sky-tick {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  height: 24px;
+  white-space: nowrap;
+  transition: transform 460ms var(--ease-out), opacity 460ms var(--ease-out);
+  will-change: transform, opacity;
+}
+
+.sky-tick-who {
+  flex: none;
+  font: 500 10px / 1 var(--font-mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.sky-tick-subject {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: italic 400 15px / 1.2 var(--font-display);
+  color: var(--parchment);
+}
+
+.sky-tick-pr {
+  flex: none;
+  font: 400 10px / 1 var(--font-mono);
+  color: var(--parchment-3);
+}
+
+.sky-legend {
+  position: absolute;
+  top: var(--gutter);
+  right: var(--gutter);
+  width: 220px;
+  transition: opacity 600ms var(--ease-out);
+}
+
+.sky-legend.is-empty {
+  opacity: 0;
+}
+
+.sky-legend-title {
+  margin: 0 0 8px;
+  font: 500 10px / 1 var(--font-mono);
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  text-align: right;
+  color: var(--parchment-3);
+}
+
+.sky-legend-list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  transition: height 400ms var(--ease-out);
+}
+
+.sky-person {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--sky-legend-row);
+  transition: transform 520ms var(--ease-out), opacity 420ms var(--ease-out);
+}
+
+.sky-person.is-new,
+.sky-person.is-gone {
+  opacity: 0;
+}
+
+.sky-person-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 8px 1px var(--c);
+}
+
+.sky-person-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font: 400 15px / 1 var(--font-display);
+}
+
+.sky-person-count {
+  flex: none;
+  min-width: 3.5em;
+  font: 400 11px / 1 var(--font-mono);
+  text-align: right;
+  color: var(--parchment-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.sky-more {
+  margin: 6px 0 0;
+  font: italic 400 14px / 1 var(--font-display);
+  text-align: right;
+  color: var(--parchment-3);
+}
+
+.sky-tip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  max-width: 360px;
+  padding: 10px 12px;
+  border: 1px solid var(--panel-edge);
+  border-radius: 6px;
+  background: var(--panel);
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.sky-tip[hidden] {
+  display: none;
+}
+
+.sky-tip-path {
+  font: 400 12px / 1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.sky-tip-dir {
+  color: var(--parchment-3);
+}
+
+.sky-tip-title {
+  font: 500 17px / 1.2 var(--font-display);
+  letter-spacing: 0.02em;
+}
+
+.sky-tip-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 6px;
+  font: 400 11px / 1.4 var(--font-mono);
+  color: var(--parchment-2);
+}
+
+.sky-tip-who {
+  margin-top: 6px;
+  font: italic 400 14px / 1.2 var(--font-display);
+  color: var(--parchment-2);
+}
+
+.sky-tip-name {
+  font-style: normal;
+  font-weight: 500;
+}
+
+.sky-tip-when {
+  font: 400 11px / 1 var(--font-mono);
+  color: var(--parchment-3);
+}
+
+@media (max-width: 720px) {
+  .sky-legend {
+    display: none;
+  }
+
+  .sky-title {
+    max-width: calc(100vw - 2 * var(--gutter));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sky-tick,
+  .sky-person {
+    transition: none;
+  }
+}
