@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Constellate · sound lab</title>
+  <style>
+    body { background: #0b1020; color: #d8d3c4; font: 14px/1.5 ui-monospace, monospace; margin: 24px; }
+    button { font: inherit; margin: 0 8px 8px 0; padding: 4px 10px; background: #1b2340; color: inherit; border: 1px solid #3a4470; border-radius: 4px; cursor: pointer; }
+    pre { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <p>Offline renders of the sound engine with <code>/history.json</code> (or <code>?history=…</code>). Dev only.</p>
+  <div id="presets"></div>
+  <pre id="out">Loading history…</pre>
+  <script type="module">
+    import { render, listen } from './lab.js';
+    const out = document.getElementById('out');
+    const source = new URLSearchParams(location.search).get('history') ?? '/history.json';
+    const history = await (await fetch(source)).json();
+    out.textContent = `${history.repo.name}: ${history.commits.length} commits. Pick a render.`;
+    let last = null;
+    const presets = {
+      'opening 20 s at 1×': { seconds: 20 },
+      'storm: 20 s at 8×, mid-history': { seconds: 20, speed: 8, from: 0.4 },
+      'pause at 8 s': { seconds: 14, pauseAt: 8, from: 0.3 },
+      'seek at 6 s': { seconds: 12, seekAt: 6, from: 0.3 },
+      'ending': { seconds: 24, from: 0.97 },
+    };
+    async function run(options) {
+      out.textContent = `Rendering ${JSON.stringify(options)}…`;
+      const result = await render(history, options);
+      last = result.buffer;
+      const { buffer, ...report } = result;
+      out.textContent = JSON.stringify(report, null, 1);
+      return report;
+    }
+    const box = document.getElementById('presets');
+    for (const [label, options] of Object.entries(presets)) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.onclick = () => run(options);
+      box.append(b);
+    }
+    const play = document.createElement('button');
+    play.textContent = '▶ listen to the last render';
+    play.onclick = () => last && listen(last);
+    box.append(play);
+    Object.assign(window, { lab: { history, render: run } });
+  </script>
+</body>
+</html>
