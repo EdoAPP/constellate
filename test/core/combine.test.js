@@ -46,7 +46,13 @@ test('interleaves commits by time, prefixes paths and folds authors by name', ()
   assert.deepEqual(sky.commits.map((c) => [c.subject, c.repo, c.changes.map((ch) => ch.file)]), [
     ['api 0', 0, [0]], ['web 0', 1, [4]], ['api 1', 0, [1, 2]], ['web 1', 1, [3]],
   ]);
-  assert.deepEqual(sky.authors.map((a) => [a.name, a.commits, a.lines]), [['Ada', 1, 2], ['bo', 2, 6], ['Cy', 1, 2]]);
+  assert.deepEqual(sky.authors.map((a) => [a.name, a.commits, a.lines]), [['Ada', 1, 2], ['Bo', 2, 6], ['Cy', 1, 2]]);
+});
+
+test('shows a folded author under a capitalised spelling, then the busiest one', () => {
+  const lower = single('lower', ['csaba kiss', 'edo'], ['a.ts'], [[1, 0, [0]], [2, 0, [0]], [3, 1, [0]], [4, 1, [0]]]);
+  const upper = single('upper', ['Csaba Kiss', 'EDO', 'Edo'], ['b.ts'], [[5, 0, [0]], [6, 1, [0]], [7, 2, [0]], [8, 2, [0]]]);
+  assert.deepEqual(combineHistories([lower, upper]).authors.map((a) => [a.name, a.commits]), [['Csaba Kiss', 3], ['Edo', 5]]);
 });
 
 test('keeps one history as it is and makes clashing names unique', () => {

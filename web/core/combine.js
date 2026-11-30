@@ -11,7 +11,8 @@ import { describePath } from './history.js';
  * Combines single-repository histories into one combined sky.
  * - Repository names become unique ("app", "app-2") and lose any "/".
  * - Paths gain a "<repo name>/" prefix; file ids follow repository order.
- * - Authors whose names match ignoring case and surrounding spaces become one person; the first spelling seen wins.
+ * - Authors whose names match ignoring case and surrounding spaces become one person, shown under the spelling with
+ *   a capital letter if any has one, then the one with the most commits, then the first seen.
  * - Commits interleave by time; ties keep repository order, then each repository's own order.
  * Given one history, returns it unchanged apart from `options.name`.
  * @param {RepoHistory[]} histories  one per repository, in chart order (left to right)
@@ -44,6 +45,8 @@ export function combineHistories(histories, options = {}) {
   const merged = histories.flatMap((h, r) => h.commits.map((commit) => ({ commit, r }))).sort((a, b) => a.commit.at - b.commit.at);
   /** @type {Map<string, Author>} */
   const byName = new Map();
+  /** @type {Map<Author, Map<string, number>>} */
+  const spellings = new Map();
   /** @type {Author[]} */
   const authors = [];
   /** @type {Commit[]} */
@@ -55,7 +58,10 @@ export function combineHistories(histories, options = {}) {
       author = { id: authors.length, name, commits: 0, lines: 0 };
       byName.set(key, author);
       authors.push(author);
+      spellings.set(author, new Map());
     }
+    const seen = /** @type {Map<string, number>} */ (spellings.get(author));
+    seen.set(name, (seen.get(name) ?? 0) + 1);
     const changes = commit.changes.map((ch) => {
       const moved = { ...ch, file: ch.file + offsets[r] };
       if (ch.from !== undefined) moved.from = ch.from + offsets[r];
@@ -65,6 +71,8 @@ export function combineHistories(histories, options = {}) {
     author.lines += changes.reduce((sum, ch) => sum + ch.add + ch.del, 0);
     return { ...commit, author: author.id, changes, repo: r };
   });
+
+  for (const [author, seen] of spellings) author.name = preferredSpelling(seen);
 
   return {
     version: 1,
@@ -79,6 +87,22 @@ export function combineHistories(histories, options = {}) {
     files,
     commits,
   };
+}
+
+/**
+ * @param {Map<string, number>} seen  spelling → commits, in first-seen order
+ */
+export function preferredSpelling(seen) {
+  let best = '';
+  let bestScore = -1;
+  for (const [spelling, commits] of seen) {
+    const score = (/\p{Lu}/u.test(spelling) ? 1e9 : 0) + commits;
+    if (score > bestScore) {
+      best = spelling;
+      bestScore = score;
+    }
+  }
+  return best;
 }
 
 /** @param {string[]} names */
