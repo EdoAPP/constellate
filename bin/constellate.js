@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
-import { extractHistory } from '../src/extract/index.js';
+import { extractHistories } from '../src/extract/index.js';
 import { serve } from '../src/serve.js';
 import { combineHistories } from '../web/core/combine.js';
 import { validateHistory } from '../web/core/history.js';
@@ -84,9 +84,9 @@ async function main() {
   const maxCommits = readNumber(values['max-commits'], '--max-commits');
   const port = readNumber(values.port, '--port', 65535);
   const dirs = positionals.length ? positionals : ['.'];
-  const histories = await Promise.all(dirs.map((dir) => extractHistory(dir, {
+  const histories = await extractHistories(dirs, {
     since: values.since, maxCommits, exclude: values.exclude,
-  })));
+  });
   const history = combineHistories(histories, { name: values.name });
   const problems = validateHistory(history);
   if (problems.length) throw new Error(`The chart contains invalid history. ${problems[0]}`);
