@@ -30,6 +30,36 @@ export const AUTHOR_TIMBRES = [
   { partials: [[1, 1], [1.502, 0.12], [3.006, 0.1]], fmRatio: 2, fmIndex: 0.2 }, // music box
 ];
 
+/** A second family for the second realm of a combined sky: rounder tines and mallets. */
+/** @type {Timbre[]} */
+export const TINE_TIMBRES = [
+  { partials: [[1, 1], [2.0, 0.05]], fmRatio: 1, fmIndex: 0.75 }, // electric-piano tine
+  { partials: [[1, 1], [3.93, 0.1]], fmRatio: 1, fmIndex: 0.25 }, // soft mallet
+  { partials: [[1, 1], [5.92, 0.04], [2.0, 0.08]], fmRatio: 3, fmIndex: 0.15 }, // kalimba
+  { partials: [[1, 1], [2.0, 0.14], [3.0, 0.05]], fmRatio: 2, fmIndex: 0.3 }, // wooden flute
+];
+
+/**
+ * How each realm of a combined sky speaks. All share D major pentatonic; each centres its constellations on a
+ * different degree (realm 1 on B, the relative minor, just below D) and has its own family of timbres.
+ * A single-repo sky is realm 0, which is the original mapping.
+ * @typedef {object} RealmVoice
+ * @property {number} centre      scale degree of the realm's pole
+ * @property {Timbre[]} timbres   one per author, keyed by id
+ * @property {number} length      multiplier on note durations
+ * @property {number} level       multiplier on note gain
+ */
+/** @type {RealmVoice[]} */
+export const REALM_VOICES = [
+  { centre: 0, timbres: AUTHOR_TIMBRES, length: 1, level: 1 },
+  { centre: -1, timbres: TINE_TIMBRES, length: 0.8, level: 1.25 },
+  { centre: 2, timbres: AUTHOR_TIMBRES, length: 0.9, level: 1 },
+  { centre: -2, timbres: TINE_TIMBRES, length: 0.9, level: 1.25 },
+];
+
+/** @param {number} realm */
+export const realmVoice = (realm) => REALM_VOICES[realm % REALM_VOICES.length];
+
 /** @type {Timbre} */
 export const GONG_TIMBRE = { partials: [[1, 1], [1.987, 0.32], [2.921, 0.18], [4.07, 0.07]], fmRatio: 0.71, fmIndex: 0.3 };
 
@@ -45,7 +75,12 @@ export const GONG_TIMBRE = { partials: [[1, 1], [1.987, 0.32], [2.921, 0.18], [4
  * @property {Float32Array} brightness   0 (all deletions) … 1 (all additions)
  * @property {Float32Array} renames      share of changes that are renames
  * @property {Int32Array} author
- * @property {Int8Array} degreeOf        Constellation.id → scale degree 0..4
+ * @property {Int32Array} realm          the commit's realm (repository); 0 on a single-repo sky
+ * @property {Int8Array} crossFrom       the realm the author's previous commit was in, when it differs; else -1
+ * @property {number} realms             how many realms the sky has
+ * @property {Float32Array} realmX       Realm.id → horizontal centre, -1..1
+ * @property {Int8Array} degreeOf        Constellation.id → scale degree, centre … centre + 4 of its realm
+ * @property {Int32Array} realmOf        Constellation.id → Realm.id
  * @property {Float32Array} panOf        Constellation.id → -1..1
  */
 
@@ -59,18 +94,39 @@ export function sizeScore(files, lines) {
 }
 
 /**
- * Stable scale degree per constellation. The pole (".") is the tonic; ring constellations step up the scale in
- * sky order, so a sweep across neighbouring sectors sounds like a run.
+ * Stable scale degree per constellation. A realm's pole sits on its centre (the tonic on a single-repo sky); ring
+ * constellations step up the scale in sky order, so a sweep across neighbouring sectors sounds like a run.
  * @param {SkyMap} sky
  * @returns {Int8Array}
  */
 export function scaleDegrees(sky) {
   const degrees = new Int8Array(sky.constellations.length);
-  let ring = 0;
+  const ring = new Int32Array(Math.max(1, sky.realms?.length ?? 1));
   for (const c of sky.constellations) {
-    degrees[c.id] = c.span === 0 ? 0 : ring++ % SCALE.length;
+    const realm = c.realm ?? 0;
+    degrees[c.id] = realmVoice(realm).centre + (c.span === 0 ? 0 : ring[realm]++ % SCALE.length);
   }
   return degrees;
+}
+
+/**
+ * For each commit, the realm of the same author's previous commit when it was a different realm (a full-stack
+ * crossing), else -1. Always -1 on a single-repo sky.
+ * @param {RepoHistory} history
+ * @returns {Int8Array}
+ */
+export function crossings(history) {
+  const out = new Int8Array(history.commits.length).fill(-1);
+  if (!history.repos) return out;
+  /** @type {Map<number, number>} */
+  const last = new Map();
+  history.commits.forEach((c, i) => {
+    const realm = c.repo ?? 0;
+    const previous = last.get(c.author);
+    if (previous !== undefined && previous !== realm) out[i] = previous;
+    last.set(c.author, realm);
+  });
+  return out;
 }
 
 /**
@@ -159,13 +215,18 @@ export function analyze(history, sky) {
     author[i] = commit.author;
   }
 
-  const thresholds = registerThresholds(size);
+  const realms = Math.max(1, sky.realms?.length ?? 1);
+  const realm = Int32Array.from(commits, (c) => c.repo ?? 0);
   const register = new Uint8Array(count);
-  for (let i = 0; i < count; i++) register[i] = registerOf(size[i], thresholds);
-
   const weight = new Float32Array(count);
-  const order = Array.from({ length: count }, (_, i) => i).sort((a, b) => size[a] - size[b]);
-  for (let r = 0; r < count; r++) weight[order[r]] = count > 1 ? r / (count - 1) : 1;
+  for (let r = 0; r < realms; r++) {
+    const members = [];
+    for (let i = 0; i < count; i++) if (realm[i] === r) members.push(i);
+    const thresholds = registerThresholds(Float64Array.from(members, (i) => size[i]));
+    for (const i of members) register[i] = registerOf(size[i], thresholds);
+    const order = members.slice().sort((a, b) => size[a] - size[b]);
+    for (let k = 0; k < order.length; k++) weight[order[k]] = order.length > 1 ? k / (order.length - 1) : 1;
+  }
 
   return {
     count,
@@ -177,7 +238,12 @@ export function analyze(history, sky) {
     brightness,
     renames,
     author,
+    realm,
+    crossFrom: crossings(history),
+    realms,
+    realmX: Float32Array.from(sky.realms ?? [{ x: 0 }], (r) => r.x),
     degreeOf: scaleDegrees(sky),
+    realmOf: Int32Array.from(sky.constellations, (c) => c.realm ?? 0),
     panOf: Float32Array.from(sky.constellations, (c) => panOf(c)),
   };
 }
@@ -192,11 +258,14 @@ export function analyze(history, sky) {
  * @property {number} cutoff    lowpass, Hz
  * @property {number} delay     seconds after the note's start
  * @property {number} glide     start at freq × glide and slide to freq; 1 for none
+ * @property {number} [glideTime]      seconds the glide takes; default 0.16
+ * @property {[number, number]} [sweep]  pan from → to over the attack and glide, instead of the note's pan
  */
 
 /**
  * @typedef {object} Note
  * @property {number} index     commit index
+ * @property {number} realm
  * @property {number} group     constellation id
  * @property {number} degree
  * @property {number} register
@@ -217,17 +286,20 @@ const DURATION_BY_REGISTER = [5.5, 4.2, 3.2];
  */
 export function noteOf(f, i) {
   const group = f.constellation[i];
-  const degree = f.degreeOf[group] ?? 0;
+  const realm = f.realm[i];
+  const voice = realmVoice(realm);
+  const degree = f.degreeOf[group] ?? voice.centre;
   const chord = f.files[i] >= CHORD_FILES;
   const register = chord ? 0 : f.register[i];
   const weight = f.weight[i];
   const bright = f.brightness[i];
-  const timbre = AUTHOR_TIMBRES[((f.author[i] % AUTHOR_TIMBRES.length) + AUTHOR_TIMBRES.length) % AUTHOR_TIMBRES.length];
+  const family = voice.timbres;
+  const timbre = family[((f.author[i] % family.length) + family.length) % family.length];
   const cutoff = Math.min(3800, (900 + 2600 * bright) * (register === 2 ? 1.1 : 1));
   const glide = f.renames[i] > 0.5 ? pitch(degree + 1, register) / pitch(degree, register) : 1;
   const attack = [0.03, 0.018, 0.01][register];
-  const duration = DURATION_BY_REGISTER[register];
-  const loud = 0.55 + 0.45 * weight;
+  const duration = DURATION_BY_REGISTER[register] * voice.length;
+  const loud = (0.55 + 0.45 * weight) * voice.level;
   const brighten = (/** @type {Timbre} */ t) => ({
     ...t,
     partials: t.partials.map(([r, a], k) => /** @type {[number, number]} */ ([r, k === 0 ? a : a * (0.45 + 1.1 * bright)])),
@@ -238,14 +310,15 @@ export function noteOf(f, i) {
   const tones = [];
   if (chord) {
     [0, 2, 4].forEach((step, k) =>
-      tones.push({ freq: pitch(degree + step, 0), timbre: brighten(timbre), gain: loud * 0.62, attack: 0.04, duration: 6.5, cutoff, delay: k * 0.035, glide }),
+      tones.push({ freq: pitch(degree + step, 0), timbre: brighten(timbre), gain: loud * 0.62, attack: 0.04, duration: 6.5 * voice.length, cutoff, delay: k * 0.035, glide }),
     );
-    tones.push({ freq: TONIC_HZ / 2, timbre: GONG_TIMBRE, gain: 0.5, attack: 0.09, duration: 8, cutoff: 520, delay: 0, glide: 1 });
+    tones.push({ freq: pitch(voice.centre, -1), timbre: GONG_TIMBRE, gain: 0.5, attack: 0.09, duration: 8, cutoff: 520, delay: 0, glide: 1 });
   } else {
     tones.push({ freq: pitch(degree, register), timbre: brighten(timbre), gain: loud, attack, duration, cutoff, delay: 0, glide });
   }
   return {
     index: i,
+    realm,
     group,
     degree,
     register,
@@ -254,6 +327,32 @@ export function noteOf(f, i) {
     chord,
     duration: Math.max(...tones.map((t) => t.delay + t.duration)),
     tones,
+  };
+}
+
+/**
+ * The chime for a full-stack crossing: a soft glass tone rising a fourth onto the destination realm's centre while
+ * it travels across the stereo field from one realm's side to the other's.
+ * @param {number} from  realm
+ * @param {number} to    realm
+ * @param {number} fromX  pan of the realm it leaves
+ * @param {number} toX    pan of the realm it reaches
+ * @returns {Tone}
+ */
+export function crossingChime(from, to, fromX, toX) {
+  void from;
+  const centre = realmVoice(to).centre;
+  return {
+    freq: pitch(centre, 1),
+    timbre: { partials: [[1, 1], [2.004, 0.18], [3.011, 0.04]], fmRatio: 1, fmIndex: 0.1 },
+    gain: 0.34,
+    attack: 0.12,
+    duration: 3,
+    cutoff: 2200,
+    delay: 0,
+    glide: pitch(centre - 2, 1) / pitch(centre, 1),
+    glideTime: 0.55,
+    sweep: [fromX, toX],
   };
 }
 
