@@ -565,8 +565,8 @@ export class Scene {
     const { dirHeat, dirX, dirY, dirSpread, dirFamily } = this;
     for (let d = 0; d < dirHeat.length; d++) {
       const h = dirHeat[d];
-      if (h < 0.05) continue;
-      ctx.globalAlpha = Math.min(0.38, 0.09 * h);
+      if (h < 0.2) continue;
+      ctx.globalAlpha = Math.min(0.3, 0.07 * (h - 0.2));
       fx.draw(ctx, 0, dirFamily[d], this.view.cx + dirX[d] * R, this.view.cy - dirY[d] * R, (dirSpread[d] * R * 3 + 16 * scale) * (1 + 0.12 * Math.min(h, 4)), dpr);
     }
 
@@ -612,8 +612,9 @@ export class Scene {
       const h = heat[i];
       const ft = now - flareT[i];
       const fl = ft < FLARE ? flareAmp[i] * Math.exp(-ft * 3.2) : 0;
-      alpha += 0.3 * h + fl;
-      radius *= 1 + 0.15 * h + 0.5 * fl;
+      const warm = h < 1.5 ? h : 1.5;
+      alpha += 0.3 * warm + fl;
+      radius *= 1 + 0.15 * warm + 0.5 * fl;
       if (fl > FLARE_GLOW_MIN && glows < FLARE_BUDGET) {
         this.flareNow[i] = fl;
         this.glows[glows++] = i;
