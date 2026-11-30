@@ -1,0 +1,712 @@
+// @ts-check
+// The living part of the sky: stars that are born, flare, glide and die, asterisms, author homes, comets and sparks.
+// The model says what is true at the player's index; the scene shows it, a beat later, as each comet lands.
+import { hash32, unit } from '../core/random.js';
+import { MAX_EDGES, asterism } from './asterism.js';
+import { mix } from './chart.js';
+import { Flights, LIMITS, WAVE_SECONDS } from './flights.js';
+import { RADII, wrapAngle } from './layout.js';
+import { KIND } from './model.js';
+import { FAMILY_COUNT, FAMILY_RGB, SHADES, authorHue, css, familyOf, hueRgb, shadeRgb } from './palette.js';
+import { Atlas, KIND as SPRITE, fxAtlas, starAtlas } from './sprites.js';
+
+/** @typedef {import('../core/history.js').RepoHistory} RepoHistory */
+/** @typedef {import('../core/sky-map.js').SkyMap} SkyMap */
+/** @typedef {import('./layout.js').SkyLayout} SkyLayout */
+/** @typedef {import('./model.js').SkyModel} SkyModel */
+/** @typedef {import('./chart.js').View} View */
+/** @typedef {import('./chart.js').Theme} Theme */
+
+const BIRTH = 1.1;
+const DEATH = 1.5;
+const GLIDE = 1.4;
+const FLARE = 1.6;
+const HEAT_TAU = 3.2;
+const EDGE_FADE = 1.2;
+const HOME_TAU = 2.4;
+const TWINKLE = 0.17;
+const NEVER = -1e9;
+const TAIL = 18;
+/** [half-width in px at scale 1, alpha] of the comet tail's soft and bright layers */
+const COMET_TAIL = [[7, 0.18], [2.2, 0.8]];
+const HUES = 36;
+
+const ROW_EMBER = FAMILY_COUNT * SHADES;
+const ROW_ASH = ROW_EMBER + 1;
+const FX_EMBER = FAMILY_COUNT;
+const FX_GOLD = FAMILY_COUNT + 1;
+const FX_PARCHMENT = FAMILY_COUNT + 2;
+
+export class Scene {
+  /**
+   * @param {{ history: RepoHistory, sky: SkyMap, layout: SkyLayout, model: SkyModel, theme: Theme, churnRef: number, ashSeconds: number }} options
+   */
+  constructor({ history, sky, layout, model, theme, churnRef, ashSeconds }) {
+    this.history = history;
+    this.sky = sky;
+    this.layout = layout;
+    this.model = model;
+    this.theme = theme;
+    this.churnRef = Math.max(20, churnRef);
+    /** how long, in history seconds, a deleted star leaves ash */
+    this.ashSeconds = ashSeconds;
+    const n = history.files.length;
+    this.n = n;
+    this.now = 0;
+
+    this.row = new Uint8Array(n);
+    this.phase = new Float32Array(n);
+    this.freq = new Float32Array(n);
+    /** each star's own brightness, so stars of equal churn still differ, as on a real sky */
+    this.intrinsic = new Float32Array(n);
+    for (const f of history.files) {
+      const h = hash32(f.path);
+      this.row[f.id] = familyOf(f.ext) * SHADES + (h % SHADES);
+      this.phase[f.id] = unit(f.path) * Math.PI * 2;
+      this.freq[f.id] = 0.7 + ((h >>> 8) % 1000) / 560;
+      this.intrinsic[f.id] = 0.5 + 0.5 * Math.sqrt(((h >>> 18) % 1000) / 999);
+    }
+
+    this.sx = new Float32Array(n);
+    this.sy = new Float32Array(n);
+    this.baseR = new Float32Array(n);
+    this.weight = new Float64Array(n);
+    this.mag = new Float32Array(n);
+    this.shown = new Uint8Array(n);
+    this.birthT = new Float64Array(n);
+    this.deathT = new Float64Array(n);
+    this.glideT = new Float64Array(n);
+    this.glideFrom = new Int32Array(n);
+    this.flareT = new Float64Array(n);
+    this.flareAmp = new Float32Array(n);
+    this.heat = new Float32Array(n);
+    this.pendingGlide = new Int32Array(n);
+    this.pendingAmp = new Float32Array(n);
+    this.drawX = new Float32Array(n);
+    this.drawY = new Float32Array(n);
+    this.glowAmount = new Float32Array(n);
+    this.flareNow = new Float32Array(n);
+    this.glows = new Int32Array(n);
+    this.rings = new Int32Array(n);
+    this.fading = new Int32Array(n);
+
+    const nc = sky.constellations.length;
+    this.shownIn = new Int32Array(nc);
+    this.labelFlash = new Float32Array(nc);
+
+    const dirs = layout.dirs.length;
+    this.dirDirty = new Uint8Array(dirs);
+    this.dirtyList = new Int32Array(dirs);
+    this.dirtyCount = 0;
+    this.edges = new Int32Array(dirs * MAX_EDGES * 2);
+    this.edgeBorn = new Float64Array(dirs * MAX_EDGES);
+    this.edgeCount = new Int32Array(dirs);
+    this.edgeScratch = new Int32Array(MAX_EDGES * 2);
+    this.bornScratch = new Float64Array(MAX_EDGES);
+
+    const authors = history.authors.length;
+    this.homeAngle = new Float32Array(authors);
+    this.homeRadius = new Float32Array(authors);
+    this.homeOffset = new Float32Array(authors);
+    this.homeFlash = new Float32Array(authors);
+    this.authorRow = new Uint8Array(authors);
+    for (const a of history.authors) {
+      this.homeRadius[a.id] = RADII.homes + (unit(`${a.name}:r`) - 0.5) * 0.045;
+      this.homeOffset[a.id] = unit(`${a.name}:a`) - 0.5;
+      this.authorRow[a.id] = Math.round(authorHue(a.name) / (360 / HUES)) % HUES;
+    }
+
+    let widest = 0;
+    for (let i = 0; i < model.commitCount; i++) widest = Math.max(widest, model.commitStart[i + 1] - model.commitStart[i]);
+    this.touched = new Int32Array(Math.max(1, widest));
+
+    this.flights = new Flights(nc);
+    this.point = new Float32Array(2);
+    this.hooks = { impact: (/** @type {number} */ f) => this.impact(f) };
+
+    /** @type {import('./palette.js').Rgb[]} */
+    const starColors = [];
+    for (let family = 0; family < FAMILY_COUNT; family++) for (let s = 0; s < SHADES; s++) starColors.push(shadeRgb(family, s));
+    starColors.push(theme.ember, mix(theme.ember, [120, 110, 120], 0.55));
+    this.stars = starAtlas(starColors);
+    this.fx = fxAtlas([...FAMILY_RGB, theme.ember, theme.gold, theme.parchment]);
+    this.authorSprites = new Atlas(
+      Array.from({ length: HUES }, (_, i) => hueRgb(i * (360 / HUES))),
+      [SPRITE.glow, SPRITE.star, SPRITE.spike],
+      [16, 32, 64],
+    );
+    this.waveCss = Array.from({ length: HUES }, (_, i) => css(hueRgb(i * (360 / HUES))));
+    this.tailCss = Array.from({ length: HUES }, (_, i) => css(mix(hueRgb(i * (360 / HUES)), [255, 255, 255], 0.35)));
+    this.tailEndCss = Array.from({ length: HUES }, (_, i) => css(hueRgb(i * (360 / HUES)), 0));
+    this.tail = new Float32Array(2 * (TAIL + 1));
+    this.asterismCss = css(theme.parchment, 0.22);
+    this.asterismDim = css(theme.parchment, 0.08);
+    this.asterismLit = css(mix(theme.parchment, theme.gold, 0.5), 0.55);
+
+    /** @type {View} */
+    this.view = { width: 1, height: 1, cx: 0, cy: 0, R: 1, scale: 1 };
+    this.dpr = 1;
+    this.grid = { cols: 1, rows: 1, size: 24, start: new Int32Array(2), items: new Int32Array(n) };
+  }
+
+  /**
+   * Brightness 0..1 of star f: the log of its churn, shaped so most stars are faint and a few blaze.
+   * @param {number} f
+   * @param {number} churn
+   */
+  magnitude(f, churn) {
+    const b = Math.min(1, Math.log1p(churn) / Math.log1p(this.churnRef));
+    return this.intrinsic[f] * (0.1 + 0.9 * Math.pow(b, 1.6));
+  }
+
+  /**
+   * @param {View} view
+   * @param {number} dpr
+   */
+  resize(view, dpr) {
+    this.view = view;
+    this.dpr = dpr;
+    const { x, y, cell } = this.layout;
+    const k = Math.min(1.6, Math.max(0.7, view.scale));
+    for (let i = 0; i < this.n; i++) {
+      this.sx[i] = view.cx + x[i] * view.R;
+      this.sy[i] = view.cy - y[i] * view.R;
+      this.baseR[i] = Math.min(1.6 * k, Math.max(0.45 * k, cell[i] * view.R * 0.24));
+    }
+    const size = 24;
+    const cols = Math.max(1, Math.ceil(view.width / size));
+    const rows = Math.max(1, Math.ceil(view.height / size));
+    const start = new Int32Array(cols * rows + 1);
+    const cellOf = (/** @type {number} */ i) => {
+      const c = Math.min(cols - 1, Math.max(0, Math.floor(this.sx[i] / size)));
+      const r = Math.min(rows - 1, Math.max(0, Math.floor(this.sy[i] / size)));
+      return r * cols + c;
+    };
+    for (let i = 0; i < this.n; i++) start[cellOf(i) + 1]++;
+    for (let c = 0; c < cols * rows; c++) start[c + 1] += start[c];
+    const fill = start.slice(0, cols * rows);
+    const items = this.grid.items;
+    for (let i = 0; i < this.n; i++) items[fill[cellOf(i)]++] = i;
+    this.grid = { cols, rows, size, start, items };
+  }
+
+  /** Shows the model's state as it stands, with no animation: after mount and every seek. */
+  sync() {
+    const m = this.model;
+    this.flights.clear();
+    this.shownIn.fill(0);
+    for (let i = 0; i < this.n; i++) {
+      this.shown[i] = m.alive[i];
+      if (m.alive[i]) this.shownIn[m.constellationOfFile[i]]++;
+      this.weight[i] = m.churn(i);
+      this.mag[i] = this.magnitude(i, this.weight[i]);
+    }
+    this.birthT.fill(NEVER);
+    this.deathT.fill(NEVER);
+    this.glideT.fill(NEVER);
+    this.flareT.fill(NEVER);
+    this.heat.fill(0);
+    this.pendingGlide.fill(-1);
+    this.pendingAmp.fill(0);
+    this.labelFlash.fill(0);
+    this.homeFlash.fill(0);
+    for (let a = 0; a < this.homeAngle.length; a++) this.homeAngle[a] = this.homeTarget(a);
+    this.dirtyCount = 0;
+    this.dirDirty.fill(0);
+    this.edgeCount.fill(0);
+    for (let d = 0; d < this.layout.dirs.length; d++) this.figure(d, NEVER);
+  }
+
+  /**
+   * Launches the comet for commits[index], which the model has just applied.
+   * @param {number} index
+   */
+  commit(index) {
+    const m = this.model;
+    const start = m.commitStart[index];
+    const end = m.commitStart[index + 1];
+    let count = 0;
+    for (let k = start; k < end; k++) {
+      const f = m.changeFile[k];
+      if (m.changeKind[k] === KIND.R) this.pendingGlide[f] = m.changeFrom[k];
+      const amp = 0.5 + Math.min(0.9, Math.log10(1 + m.changeAdd[k] + m.changeDel[k]) * 0.3);
+      if (amp > this.pendingAmp[f]) this.pendingAmp[f] = amp;
+      this.touched[count++] = f;
+    }
+    const author = m.commitAuthor[index];
+    if (m.authorCommits[author] === 1) this.homeAngle[author] = this.homeTarget(author);
+    const angle = this.homeAngle[author];
+    const r = this.homeRadius[author];
+    this.flights.launch(this.now, author, Math.cos(angle) * r, Math.sin(angle) * r, this.touched, count, this.layout.x, this.layout.y, m.constellationOfFile);
+    this.homeFlash[author] = 1;
+  }
+
+  /** @param {number} author */
+  homeTarget(author) {
+    const c = this.model.authorFavorite[author];
+    const sector = c >= 0 ? this.sky.constellations[c] : null;
+    if (!sector || sector.span === 0) return (this.homeOffset[author] + 0.5) * Math.PI * 2;
+    return sector.angle + this.homeOffset[author] * sector.span * 0.8;
+  }
+
+  /** @param {number} dt real seconds */
+  tick(dt) {
+    this.now += dt;
+    this.flights.update(this.now, this.layout.x, this.layout.y, this.hooks);
+    const ease = 1 - Math.exp(-dt / HOME_TAU);
+    const fade = Math.exp(-dt / 0.7);
+    for (let a = 0; a < this.homeAngle.length; a++) {
+      if (this.model.authorCommits[a] === 0) continue;
+      this.homeAngle[a] += wrapAngle(this.homeTarget(a) - this.homeAngle[a]) * ease;
+      this.homeFlash[a] *= fade;
+    }
+    for (let c = 0; c < this.labelFlash.length; c++) this.labelFlash[c] *= fade;
+    const decay = Math.exp(-dt / HEAT_TAU);
+    const heat = this.heat;
+    for (let i = 0; i < this.n; i++) if (heat[i] > 0) heat[i] = heat[i] < 0.004 ? 0 : heat[i] * decay;
+    for (let k = 0; k < this.dirtyCount; k++) {
+      const d = this.dirtyList[k];
+      this.dirDirty[d] = 0;
+      this.figure(d, this.now);
+    }
+    this.dirtyCount = 0;
+  }
+
+  /**
+   * A spark has reached star f: show what the model says about it now.
+   * @param {number} f
+   */
+  impact(f) {
+    const m = this.model;
+    const now = this.now;
+    const from = this.pendingGlide[f];
+    this.pendingGlide[f] = -1;
+    if (m.alive[f]) {
+      if (!this.shown[f]) {
+        if (from >= 0 && this.shown[from] && !m.alive[from]) {
+          this.glideT[f] = now;
+          this.glideFrom[f] = from;
+          this.hide(from);
+        }
+        this.birthT[f] = now;
+        this.show(f);
+      } else if (from >= 0 && this.shown[from] && !m.alive[from]) {
+        this.hide(from);
+      }
+    } else if (this.shown[f]) {
+      this.deathT[f] = now;
+      this.hide(f);
+    }
+    this.flareT[f] = now;
+    this.flareAmp[f] = Math.max(0.5, this.pendingAmp[f]);
+    this.pendingAmp[f] = 0;
+    this.heat[f] = Math.min(3, this.heat[f] + 0.75);
+    this.weight[f] = m.churn(f);
+    this.mag[f] = this.magnitude(f, this.weight[f]);
+    this.dirty(this.layout.dirOf[f]);
+    this.labelFlash[m.constellationOfFile[f]] = 1;
+  }
+
+  /** @param {number} f */
+  show(f) {
+    this.shown[f] = 1;
+    this.shownIn[this.model.constellationOfFile[f]]++;
+    this.dirty(this.layout.dirOf[f]);
+  }
+
+  /** @param {number} f */
+  hide(f) {
+    this.shown[f] = 0;
+    this.shownIn[this.model.constellationOfFile[f]]--;
+    this.dirty(this.layout.dirOf[f]);
+  }
+
+  /** @param {number} d */
+  dirty(d) {
+    if (this.dirDirty[d]) return;
+    this.dirDirty[d] = 1;
+    this.dirtyList[this.dirtyCount++] = d;
+  }
+
+  /**
+   * Recomputes directory d's asterism; edges it already had keep their age, new ones are born at `born`.
+   * @param {number} d
+   * @param {number} born
+   */
+  figure(d, born) {
+    const { dirFiles, dirStart, x, y } = this.layout;
+    const out = this.edgeScratch;
+    const count = asterism(dirFiles, dirStart[d], dirStart[d + 1], this.shown, this.weight, x, y, out);
+    const base = d * MAX_EDGES;
+    const old = this.edgeCount[d];
+    for (let e = 0; e < count; e++) {
+      let age = born;
+      for (let o = 0; o < old; o++) {
+        if (this.edges[2 * (base + o)] === out[2 * e] && this.edges[2 * (base + o) + 1] === out[2 * e + 1]) {
+          age = this.edgeBorn[base + o];
+          break;
+        }
+      }
+      this.bornScratch[e] = age;
+    }
+    for (let e = 0; e < count; e++) {
+      this.edges[2 * (base + e)] = out[2 * e];
+      this.edges[2 * (base + e) + 1] = out[2 * e + 1];
+      this.edgeBorn[base + e] = this.bornScratch[e];
+    }
+    this.edgeCount[d] = count;
+  }
+
+  /**
+   * Nearest shown star within reach of (x, y) in CSS px, or −1.
+   * @param {number} px
+   * @param {number} py
+   * @param {number} reach
+   */
+  starAt(px, py, reach) {
+    const { cols, rows, size, start, items } = this.grid;
+    const c0 = Math.floor(px / size);
+    const r0 = Math.floor(py / size);
+    const span = Math.ceil(reach / size);
+    let best = -1;
+    let bestD = reach * reach;
+    for (let r = Math.max(0, r0 - span); r <= Math.min(rows - 1, r0 + span); r++) {
+      for (let c = Math.max(0, c0 - span); c <= Math.min(cols - 1, c0 + span); c++) {
+        const cell = r * cols + c;
+        for (let k = start[cell]; k < start[cell + 1]; k++) {
+          const i = items[k];
+          if (!this.shown[i]) continue;
+          const dx = this.sx[i] - px;
+          const dy = this.sy[i] - py;
+          const d = dx * dx + dy * dy - this.mag[i] * 9;
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Draws the living sky over whatever is already on ctx.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {{ time: number, highlight: number, hover: number }} state  history time; highlighted constellation; hovered star
+   */
+  draw(ctx, { time, highlight, hover }) {
+    this.drawAsterisms(ctx, highlight);
+    this.drawStars(ctx, time, highlight);
+    this.drawEffects(ctx);
+    this.drawFlights(ctx);
+    if (hover >= 0 && this.shown[hover]) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.85;
+      this.fx.draw(ctx, 1, FX_GOLD, this.drawX[hover], this.drawY[hover], Math.max(16, this.baseR[hover] * (0.7 + 2.2 * this.mag[hover]) * 7), this.dpr);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  /**
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} highlight
+   */
+  drawAsterisms(ctx, highlight) {
+    const { edges, edgeBorn, edgeCount, sx, sy, now } = this;
+    const cof = this.model.constellationOfFile;
+    const dirs = this.layout.dirs.length;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = Math.max(0.6, 0.8 * this.view.scale);
+    ctx.lineCap = 'round';
+    let fading = 0;
+    for (let pass = 0; pass < (highlight >= 0 ? 2 : 1); pass++) {
+      ctx.beginPath();
+      for (let d = 0; d < dirs; d++) {
+        const count = edgeCount[d];
+        if (count === 0) continue;
+        const base = d * MAX_EDGES;
+        const lit = cof[edges[2 * base]] === highlight;
+        if (highlight >= 0 && lit !== (pass === 1)) continue;
+        for (let e = 0; e < count; e++) {
+          if (now - edgeBorn[base + e] < EDGE_FADE) {
+            if (pass === 0) this.fading[fading++] = base + e;
+            continue;
+          }
+          const a = edges[2 * (base + e)];
+          const b = edges[2 * (base + e) + 1];
+          ctx.moveTo(sx[a], sy[a]);
+          ctx.lineTo(sx[b], sy[b]);
+        }
+      }
+      ctx.strokeStyle = highlight < 0 ? this.asterismCss : pass === 0 ? this.asterismDim : this.asterismLit;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = this.asterismCss;
+    for (let k = 0; k < fading; k++) {
+      const e = this.fading[k];
+      const t = (now - edgeBorn[e]) / EDGE_FADE;
+      const a = edges[2 * e];
+      const b = edges[2 * e + 1];
+      ctx.globalAlpha = t * t;
+      ctx.beginPath();
+      ctx.moveTo(sx[a], sy[a]);
+      ctx.lineTo(sx[a] + (sx[b] - sx[a]) * Math.min(1, t * 1.6), sy[a] + (sy[b] - sy[a]) * Math.min(1, t * 1.6));
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} time
+   * @param {number} highlight
+   */
+  drawStars(ctx, time, highlight) {
+    const { n, now, sx, sy, baseR, mag, phase, freq, shown, row, heat, birthT, deathT, glideT, flareT, flareAmp, drawX, drawY, dpr } = this;
+    const m = this.model;
+    const cof = m.constellationOfFile;
+    const atlas = this.stars;
+    const image = atlas.canvas;
+    const sizes = atlas.sizes;
+    const colX = atlas.sx;
+    const rowY = atlas.sy;
+    const R = this.view.R;
+    let glows = 0;
+    let rings = 0;
+    let fading = 0;
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < n; i++) {
+      if (!shown[i]) {
+        if (now - deathT[i] < DEATH || (m.diedAt[i] >= 0 && !m.alive[i] && time - m.diedAt[i] < this.ashSeconds)) this.fading[fading++] = i;
+        continue;
+      }
+      let x = sx[i];
+      let y = sy[i];
+      const gt = now - glideT[i];
+      if (gt < GLIDE) {
+        const from = this.glideFrom[i];
+        const e = easeInOut(gt / GLIDE);
+        const x0 = this.layout.x[from];
+        const y0 = this.layout.y[from];
+        const x1 = this.layout.x[i];
+        const y1 = this.layout.y[i];
+        const r0 = Math.hypot(x0, y0);
+        const r1 = Math.hypot(x1, y1);
+        const a0 = Math.atan2(y0, x0);
+        const a = a0 + wrapAngle(Math.atan2(y1, x1) - a0) * e;
+        const r = r0 + (r1 - r0) * e + Math.sin(Math.PI * e) * 0.035;
+        x = this.view.cx + Math.cos(a) * r * R;
+        y = this.view.cy - Math.sin(a) * r * R;
+      }
+      drawX[i] = x;
+      drawY[i] = y;
+      const b = mag[i];
+      let radius = baseR[i] * (0.7 + 2.2 * b);
+      let alpha = (0.2 + 0.8 * b) * (1 + TWINKLE * Math.sin(now * freq[i] + phase[i]));
+      const bt = now - birthT[i];
+      if (bt < BIRTH) {
+        radius *= 0.3 + 0.7 * easeOutBack(Math.min(1, bt / (BIRTH * 0.6)));
+        this.rings[rings++] = i;
+      }
+      const h = heat[i];
+      const ft = now - flareT[i];
+      const fl = ft < FLARE ? flareAmp[i] * Math.exp(-ft * 3.2) : 0;
+      if (h > 0.03 || fl > 0.02) {
+        this.glowAmount[i] = h;
+        this.flareNow[i] = fl;
+        this.glows[glows++] = i;
+        alpha += 0.35 * h + fl;
+        radius *= 1 + 0.22 * h + 0.5 * fl;
+      }
+      if (highlight >= 0) alpha *= cof[i] === highlight ? 1.5 : 0.4;
+      const size = radius * 8;
+      const device = size * dpr;
+      const k = device <= sizes[0] ? 0 : device <= sizes[1] ? 1 : device <= sizes[2] ? 2 : 3;
+      const s = sizes[k];
+      ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+      ctx.drawImage(image, colX[k], rowY[row[i]], s, s, x - size / 2, y - size / 2, size, size);
+    }
+
+    // Heat, flares and diffraction spikes.
+    const fx = this.fx;
+    for (let k = 0; k < glows; k++) {
+      const i = this.glows[k];
+      const h = this.glowAmount[i];
+      const fl = this.flareNow[i];
+      const family = (row[i] / SHADES) | 0;
+      const r = baseR[i] * (0.7 + 2.2 * mag[i]);
+      ctx.globalAlpha = Math.min(1, 0.16 * h + 0.6 * fl) * (highlight >= 0 && cof[i] !== highlight ? 0.4 : 1);
+      fx.draw(ctx, 0, family, drawX[i], drawY[i], r * (12 + 8 * h) + 30 * fl * this.view.scale, dpr);
+      if (fl > 0.4) {
+        ctx.globalAlpha = Math.min(1, (fl - 0.4) * 0.9);
+        fx.draw(ctx, 2, family, drawX[i], drawY[i], (14 + 40 * (fl - 0.4)) * this.view.scale + r * 6, dpr);
+      }
+    }
+    // Birth rings.
+    for (let k = 0; k < rings; k++) {
+      const i = this.rings[k];
+      const t = (now - birthT[i]) / BIRTH;
+      ctx.globalAlpha = (1 - t) * (1 - t) * 0.75;
+      fx.draw(ctx, 1, FX_GOLD, drawX[i], drawY[i], (5 + 34 * easeOut(t)) * this.view.scale, dpr);
+    }
+    // Dying stars turn to ember and shrink; then a faint ash mark lingers.
+    for (let k = 0; k < fading; k++) {
+      const i = this.fading[k];
+      const t = (now - deathT[i]) / DEATH;
+      const r0 = baseR[i] * (0.7 + 2.2 * mag[i]);
+      if (t < 1) {
+        ctx.globalAlpha = 0.25 + 0.75 * (1 - t);
+        const size = r0 * 8 * (1 - 0.6 * t);
+        atlas.draw(ctx, 0, ROW_EMBER, sx[i], sy[i], size, dpr);
+        ctx.globalAlpha = (1 - t) * 0.5;
+        fx.draw(ctx, 0, FX_EMBER, sx[i], sy[i], size * 2.5, dpr);
+      } else {
+        const age = (time - m.diedAt[i]) / this.ashSeconds;
+        ctx.globalAlpha = 0.55 * (1 - age);
+        atlas.draw(ctx, 0, ROW_ASH, sx[i], sy[i], r0 * 3.4, dpr);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** @param {CanvasRenderingContext2D} ctx */
+  drawEffects(ctx) {
+    const { view, flights, now } = this;
+    const n = this.sky.constellations.length;
+    ctx.globalCompositeOperation = 'lighter';
+    for (let w = 0; w < LIMITS.waves; w++) {
+      if (!flights.waveLive[w]) continue;
+      const t = (now - flights.waveStart[w]) / WAVE_SECONDS;
+      const r = Math.max(RADII.poleRing, Math.min(RADII.field, t / 0.92)) * view.R;
+      ctx.beginPath();
+      for (let c = 0; c < n; c++) {
+        if (!flights.waveSectors[w * n + c]) continue;
+        const sector = this.sky.constellations[c];
+        if (sector.span === 0) continue;
+        const a0 = -(sector.angle + sector.span / 2);
+        ctx.moveTo(view.cx + Math.cos(a0) * r, view.cy + Math.sin(a0) * r);
+        ctx.arc(view.cx, view.cy, r, a0, a0 + sector.span);
+      }
+      ctx.strokeStyle = this.waveCss[this.authorRow[flights.waveAuthor[w]]];
+      const fade = Math.pow(Math.max(0, 1 - t), 1.3);
+      ctx.globalAlpha = 0.16 * fade;
+      ctx.lineWidth = 7 * view.scale;
+      ctx.stroke();
+      ctx.globalAlpha = 0.75 * fade;
+      ctx.lineWidth = Math.max(0.8, 1.3 * view.scale);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** @param {CanvasRenderingContext2D} ctx */
+  drawFlights(ctx) {
+    const { view, flights, now, dpr, point } = this;
+    const sprites = this.authorSprites;
+    const scale = view.scale;
+    const toX = (/** @type {number} */ x) => view.cx + x * view.R;
+    const toY = (/** @type {number} */ y) => view.cy - y * view.R;
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Each author's home, just outside the rim.
+    for (let a = 0; a < this.homeAngle.length; a++) {
+      if (this.model.authorCommits[a] === 0) continue;
+      const angle = this.homeAngle[a];
+      const r = this.homeRadius[a];
+      const x = toX(Math.cos(angle) * r);
+      const y = toY(Math.sin(angle) * r);
+      const flash = this.homeFlash[a];
+      ctx.globalAlpha = 0.4 + 0.6 * flash;
+      sprites.draw(ctx, 0, this.authorRow[a], x, y, (18 + 26 * flash) * scale, dpr);
+      ctx.globalAlpha = 0.5 + 0.5 * flash;
+      sprites.draw(ctx, 2, this.authorRow[a], x, y, (16 + 10 * flash) * scale, dpr);
+      ctx.globalAlpha = 1;
+      sprites.draw(ctx, 1, this.authorRow[a], x, y, 10 * scale, dpr);
+    }
+
+    const tail = this.tail;
+    for (let j = 0; j < LIMITS.comets; j++) {
+      if (!flights.cometLive[j]) continue;
+      const u = Math.min(1, (now - flights.cometStart[j]) / flights.cometDuration[j]);
+      const row = this.authorRow[flights.cometAuthor[j]];
+      // The tail samples where the head was a moment ago, so it stretches at speed and gathers as the comet slows.
+      for (let k = 0; k <= TAIL; k++) {
+        const uk = Math.max(0, u - k * 0.022);
+        flights.cometAt(j, uk * uk * (3 - 2 * uk), point);
+        tail[2 * k] = toX(point[0]);
+        tail[2 * k + 1] = toY(point[1]);
+      }
+      const x = tail[0];
+      const y = tail[1];
+      const hx = tail[2 * TAIL];
+      const hy = tail[2 * TAIL + 1];
+      if (Math.hypot(x - hx, y - hy) > 1) {
+        for (const [width, alpha] of COMET_TAIL) {
+          ctx.beginPath();
+          for (let side = 0; side < 2; side++) {
+            for (let n = 0; n <= TAIL; n++) {
+              const k = side === 0 ? n : TAIL - n;
+              const a = Math.max(0, k - 1);
+              const b = Math.min(TAIL, k + 1);
+              let nx = tail[2 * a + 1] - tail[2 * b + 1];
+              let ny = tail[2 * b] - tail[2 * a];
+              const length = Math.hypot(nx, ny) || 1;
+              const w = width * scale * Math.pow(1 - k / TAIL, 1.3) * (side === 0 ? 1 : -1);
+              nx = (nx / length) * w;
+              ny = (ny / length) * w;
+              if (n === 0 && side === 0) ctx.moveTo(tail[2 * k] + nx, tail[2 * k + 1] + ny);
+              else ctx.lineTo(tail[2 * k] + nx, tail[2 * k + 1] + ny);
+            }
+          }
+          ctx.closePath();
+          const gradient = ctx.createLinearGradient(x, y, hx, hy);
+          gradient.addColorStop(0, this.tailCss[row]);
+          gradient.addColorStop(1, this.tailEndCss[row]);
+          ctx.fillStyle = gradient;
+          ctx.globalAlpha = alpha;
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 0.95;
+      sprites.draw(ctx, 0, row, x, y, 44 * scale, dpr);
+      ctx.globalAlpha = 1;
+      sprites.draw(ctx, 1, row, x, y, 22 * scale, dpr);
+    }
+
+    const { x: starX, y: starY } = this.layout;
+    for (let s = 0; s < LIMITS.sparks; s++) {
+      if (!flights.sparkLive[s] || !flights.sparkVisible[s]) continue;
+      const t = Math.min(1, (now - flights.sparkStart[s]) / flights.sparkDuration[s]);
+      const f = flights.sparkFile[s];
+      const x0 = flights.sparkX0[s];
+      const y0 = flights.sparkY0[s];
+      const row = this.authorRow[flights.sparkAuthor[s]];
+      for (let k = 4; k >= 0; k--) {
+        const e = easeOut(Math.max(0, t - k * 0.045));
+        ctx.globalAlpha = k === 0 ? 1 : 0.55 - k * 0.1;
+        sprites.draw(ctx, k === 0 ? 1 : 0, row, toX(x0 + (starX[f] - x0) * e), toY(y0 + (starY[f] - y0) * e), (k === 0 ? 9 : 7 - k) * scale, dpr);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+/** @param {number} t */
+function easeOut(t) {
+  return 1 - (1 - t) * (1 - t);
+}
+
+/** @param {number} t */
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+/** @param {number} t */
+function easeOutBack(t) {
+  const c = 1.7;
+  return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2);
+}
+
+export { FX_PARCHMENT, FX_GOLD };
