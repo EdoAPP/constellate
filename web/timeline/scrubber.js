@@ -1,8 +1,9 @@
 // @ts-check
 // The scrubber: an aurora of commits per week with the playhead on it. Click or drag to seek.
-import { DAY, WEEK, buildDensity, densityHeights, sampleHeight, smooth, weekIndexAt, yearTicks } from './density.js';
+import { DAY, WEEK, bandHeights, buildDensity, densityHeights, sampleHeight, smooth, weekIndexAt, yearTicks } from './density.js';
 import { el } from './dom.js';
-import { formatCounter, formatLongDate, formatWeek } from './format.js';
+import { formatCounter, formatLongDate, formatWeekParts } from './format.js';
+import { realmNames } from './realms.js';
 import { clamp, placeTooltip, timeToX, xToTime } from './scale.js';
 
 /** @typedef {import('../core/history.js').RepoHistory} RepoHistory */
@@ -10,6 +11,8 @@ import { clamp, placeTooltip, timeToX, xToTime } from './scale.js';
 
 const PAD = 10;
 const TOP = 6;
+const LEGEND_ROW = 14;
+const LIT_BAND_ALPHA = [0.55, 0.32, 0.46, 0.26];
 const YEAR_LABEL_GAP = 52;
 
 /** @param {string} value @param {number} alpha @param {string} fallback */
@@ -38,9 +41,12 @@ function withAlpha(value, alpha, fallback) {
 export function mountScrubber({ host, history, player, onScrub }) {
   const { start, end } = player;
   const total = history.commits.length;
-  const density = buildDensity(history.commits);
+  const names = realmNames(history);
+  const density = buildDensity(history.commits, names.length);
+  const stacked = names.length > 0;
   const broad = smooth(densityHeights(density), 3);
   const fine = smooth(densityHeights(density), 1);
+  const bands = stacked ? bandHeights(density, 2) : [];
   const ticks = yearTicks(start, end);
   const totalDays = Math.max(1, Math.floor((end - start) / DAY));
   const phone = typeof matchMedia === 'function' ? matchMedia('(max-width: 640px)') : null;
@@ -51,6 +57,8 @@ export function mountScrubber({ host, history, player, onScrub }) {
   const gold = token('--gold');
   const ink = (/** @type {number} */ alpha) => withAlpha(parchment, alpha, '#f2e8d5');
   const glow = (/** @type {number} */ alpha) => withAlpha(gold, alpha, '#e9c46a');
+  const tintOf = (/** @type {number} */ realm) => token(`--realm-${realm % 4}`).trim() || '#a8c5ff';
+  const tint = (/** @type {number} */ realm, /** @type {number} */ alpha) => withAlpha(tintOf(realm), alpha, '#a8c5ff');
 
   host.setAttribute('role', 'slider');
   host.setAttribute('tabindex', '0');
@@ -70,6 +78,7 @@ export function mountScrubber({ host, history, player, onScrub }) {
   let height = 0;
   let dpr = 1;
   let baseline = 0;
+  let top = TOP;
   let labels = true;
   let dirty = true;
   let lastX = NaN;
@@ -105,8 +114,8 @@ export function mountScrubber({ host, history, player, onScrub }) {
    * @param {number} edge  alpha of the rim line, 0 for none
    */
   const aurora = (c, heights, color, top, bottom, edge) => {
-    const rise = baseline - TOP;
-    const gradient = c.createLinearGradient(0, TOP, 0, baseline);
+    const rise = baseline - top;
+    const gradient = c.createLinearGradient(0, top, 0, baseline);
     gradient.addColorStop(0, color(top));
     gradient.addColorStop(1, color(bottom));
     c.beginPath();
@@ -129,6 +138,60 @@ export function mountScrubber({ host, history, player, onScrub }) {
     c.fill();
   };
 
+  /**
+   * Stacked bands, the first repository at the bottom, each in its own colour.
+   * @param {CanvasRenderingContext2D} c
+   * @param {(realm: number) => string} fill
+   * @param {(alpha: number) => string} rim  colour of the outline over the whole stack
+   * @param {number} rimAlpha
+   */
+  const stack = (c, fill, rim, rimAlpha) => {
+    const rise = baseline - top;
+    /** @type {number[]} */
+    const xs = [];
+    for (let x = left(); x < right(); x += 2) xs.push(x);
+    xs.push(right());
+    const cumulative = bands.map(() => new Float32Array(xs.length));
+    xs.forEach((x, i) => {
+      let sum = 0;
+      bands.forEach((band, r) => {
+        sum += sampleHeight(density, band, x === right() ? end : timeAt(x));
+        cumulative[r][i] = sum;
+      });
+    });
+    bands.forEach((_, r) => {
+      c.beginPath();
+      xs.forEach((x, i) => (i ? c.lineTo(x, baseline - cumulative[r][i] * rise) : c.moveTo(x, baseline - cumulative[r][i] * rise)));
+      for (let i = xs.length - 1; i >= 0; i--) c.lineTo(xs[i], baseline - (r ? cumulative[r - 1][i] : 0) * rise);
+      c.closePath();
+      c.fillStyle = fill(r);
+      c.fill();
+    });
+    c.lineJoin = 'round';
+    c.lineWidth = 1;
+    const last = cumulative[cumulative.length - 1];
+    c.strokeStyle = rim(rimAlpha);
+    c.beginPath();
+    xs.forEach((x, i) => (i ? c.lineTo(x, baseline - last[i] * rise) : c.moveTo(x, baseline - last[i] * rise)));
+    c.stroke();
+  };
+
+  /** A little legend at the strip's start: a dot and a name per repository. @param {CanvasRenderingContext2D} c */
+  const legend = (c) => {
+    c.font = '500 9.5px "IBM Plex Mono", ui-monospace, monospace';
+    c.textBaseline = 'alphabetic';
+    let x = left();
+    names.forEach((name, r) => {
+      c.fillStyle = tint(r, 0.95);
+      c.beginPath();
+      c.arc(x + 2.5, 6.5, 2.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = ink(0.62);
+      c.fillText(name, x + 9, 9.5);
+      x += 9 + c.measureText(name).width + 14;
+    });
+  };
+
   const renderLayers = () => {
     const still = prepare(base);
     still.font = '500 10px "IBM Plex Mono", ui-monospace, monospace';
@@ -142,7 +205,7 @@ export function mountScrubber({ host, history, player, onScrub }) {
         const x = Math.round(xAt(time)) + 0.5;
         still.strokeStyle = ink(0.14);
         still.beginPath();
-        still.moveTo(x, TOP + 4);
+        still.moveTo(x, top + 4);
         still.lineTo(x, baseline + 4);
         still.stroke();
         if (labels && (i % every === 0)) {
@@ -156,8 +219,13 @@ export function mountScrubber({ host, history, player, onScrub }) {
       }
     }
 
-    aurora(still, broad, ink, 0.2, 0.02, 0);
-    aurora(still, fine, ink, 0.34, 0.05, 0.5);
+    if (stacked) {
+      stack(still, (r) => tint(r, 0.52), ink, 0.5);
+      if (labels) legend(still);
+    } else {
+      aurora(still, broad, ink, 0.2, 0.02, 0);
+      aurora(still, fine, ink, 0.34, 0.05, 0.5);
+    }
     still.strokeStyle = ink(0.16);
     still.lineWidth = 1;
     still.beginPath();
@@ -166,8 +234,11 @@ export function mountScrubber({ host, history, player, onScrub }) {
     still.stroke();
 
     const warm = prepare(lit);
-    aurora(warm, broad, glow, 0.3, 0.03, 0);
-    aurora(warm, fine, glow, 0.52, 0.08, 0.95);
+    if (stacked) stack(warm, (r) => glow(LIT_BAND_ALPHA[r % LIT_BAND_ALPHA.length]), glow, 0.95);
+    else {
+      aurora(warm, broad, glow, 0.3, 0.03, 0);
+      aurora(warm, fine, glow, 0.52, 0.08, 0.95);
+    }
   };
 
   const layout = () => {
@@ -179,6 +250,7 @@ export function mountScrubber({ host, history, player, onScrub }) {
     height = h;
     labels = !(phone?.matches ?? false);
     baseline = height - (labels ? 16 : 8);
+    top = stacked && labels ? TOP + LEGEND_ROW : TOP;
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     renderLayers();
@@ -216,7 +288,7 @@ export function mountScrubber({ host, history, player, onScrub }) {
       ctx.strokeStyle = ink(0.28);
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(hx, TOP);
+      ctx.moveTo(hx, top);
       ctx.lineTo(hx, baseline);
       ctx.stroke();
     }
@@ -227,12 +299,12 @@ export function mountScrubber({ host, history, player, onScrub }) {
     ctx.strokeStyle = glow(1);
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(x, TOP);
+    ctx.moveTo(x, top);
     ctx.lineTo(x, baseline + 4);
     ctx.stroke();
     ctx.fillStyle = glow(1);
     ctx.beginPath();
-    ctx.arc(x, TOP, 3, 0, Math.PI * 2);
+    ctx.arc(x, top, 3, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   };
@@ -243,7 +315,14 @@ export function mountScrubber({ host, history, player, onScrub }) {
   const showTip = (/** @type {number} */ x) => {
     const time = timeAt(x);
     const week = weekIndexAt(density, time);
-    tip.textContent = density.counts.length ? formatWeek(density.first + week * WEEK, density.counts[week]) : '';
+    tip.textContent = '';
+    if (density.counts.length) {
+      const breakdown = stacked ? names.map((name, r) => ({ name, count: density.realms[r][week] })) : undefined;
+      const { main, split } = formatWeekParts(density.first + week * WEEK, density.counts[week], breakdown);
+      tip.append(main);
+      if (split) tip.append(' ', el('span', 'tl-tip-split'));
+      if (split && tip.lastElementChild) tip.lastElementChild.textContent = split;
+    }
     tip.classList.add('is-visible');
     tip.style.left = `${placeTooltip(x, tip.offsetWidth, host.getBoundingClientRect().left, window.innerWidth)}px`;
   };

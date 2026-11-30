@@ -82,3 +82,44 @@ test('year ticks fall on 1 January inside the range', () => {
   assert.deepEqual(yearTicks(utc(2025, 1, 1), utc(2025, 12, 31)), []);
   assert.deepEqual(yearTicks(utc(2024, 12, 31), utc(2025, 1, 1)).map((t) => t.year), [2025]);
 });
+
+import { bandHeights } from '../../web/timeline/density.js';
+
+test('per-realm buckets split each week and sum to its total', () => {
+  const commits = [];
+  for (let i = 0; i < 300; i++) commits.push({ at: utc(2024, 6, 3) + i * 31 * 3600, repo: i % 3 === 0 ? 1 : 0 });
+  commits.push({ at: utc(2024, 6, 3) + 400 * 3600, repo: 2 });
+  commits.sort((a, b) => a.at - b.at);
+  const density = buildDensity(commits, 3);
+  assert.equal(density.realms.length, 3);
+  for (const realm of density.realms) assert.equal(realm.length, density.counts.length);
+  for (let week = 0; week < density.counts.length; week++) {
+    assert.equal(density.realms.reduce((sum, realm) => sum + realm[week], 0), density.counts[week]);
+  }
+  assert.equal(density.counts.reduce((sum, n) => sum + n, 0), commits.length);
+  assert.equal(density.realms.reduce((sum, realm) => sum + realm.reduce((a, n) => a + n, 0), 0), commits.length);
+  assert.equal(density.realms[2].reduce((a, n) => a + n, 0), 1);
+});
+
+test('the realm edges land in the first and last weeks', () => {
+  const density = buildDensity([{ at: utc(2025, 3, 5), repo: 1 }, { at: utc(2025, 3, 23, 23), repo: 0 }], 2);
+  assert.deepEqual(Array.from(density.realms[0]), [0, 0, 1]);
+  assert.deepEqual(Array.from(density.realms[1]), [1, 0, 0]);
+});
+
+test('single-repository skies carry no realm split', () => {
+  assert.deepEqual(buildDensity([at(utc(2025, 3, 5))]).realms, []);
+  assert.deepEqual(buildDensity([at(utc(2025, 3, 5))], 1).realms, []);
+  assert.equal(buildDensity([], 2).realms.length, 2);
+});
+
+test('stacked band heights add up to the smoothed whole', () => {
+  const commits = [];
+  for (let week = 0; week < 20; week++) for (let i = 0; i <= week % 5; i++) commits.push({ at: utc(2024, 1, 1) + week * WEEK + i * 3600, repo: i % 2 });
+  commits.sort((a, b) => a.at - b.at);
+  const density = buildDensity(commits, 2);
+  const whole = smooth(densityHeights(density), 2);
+  const bands = bandHeights(density, 2);
+  assert.equal(bands.length, 2);
+  for (let i = 0; i < whole.length; i++) assert.ok(Math.abs(bands[0][i] + bands[1][i] - whole[i]) < 1e-5);
+});
