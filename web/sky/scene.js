@@ -47,7 +47,6 @@ const ROW_EMBER = FAMILY_COUNT * SHADES;
 const ROW_ASH = ROW_EMBER + 1;
 const FX_EMBER = FAMILY_COUNT;
 const FX_GOLD = FAMILY_COUNT + 1;
-const FX_PARCHMENT = FAMILY_COUNT + 2;
 
 export class Scene {
   /**
@@ -167,7 +166,7 @@ export class Scene {
     for (let family = 0; family < FAMILY_COUNT; family++) for (let s = 0; s < SHADES; s++) starColors.push(shadeRgb(family, s));
     starColors.push(theme.ember, mix(theme.ember, [120, 110, 120], 0.55));
     this.stars = starAtlas(starColors);
-    this.fx = fxAtlas([...FAMILY_RGB, theme.ember, theme.gold, theme.parchment]);
+    this.fx = fxAtlas([...FAMILY_RGB, theme.ember, theme.gold]);
     this.authorSprites = new Atlas(
       Array.from({ length: HUES }, (_, i) => hueRgb(i * (360 / HUES))),
       [SPRITE.glow, SPRITE.star, SPRITE.spike],
@@ -925,4 +924,3 @@ function easeOutBack(t) {
   return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2);
 }
 
-export { FX_PARCHMENT, FX_GOLD };
