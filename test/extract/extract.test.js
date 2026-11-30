@@ -260,6 +260,22 @@ test('CLI gives a transitive identity the same display name across repositories'
   assert.deepEqual(validateHistory(history), []);
 });
 
+test('CLI --alias joins names with different emails under the given display name', async (t) => {
+  const repo = await makeRepo(t);
+  repo.commit('Short name', 1, { TEST_NAME: 'Chet', TEST_EMAIL: 'work@example.test' });
+  repo.commit('Full name', 2, { TEST_NAME: 'Chet Singh', TEST_EMAIL: 'home@example.test' });
+  repo.commit('Short again', 3, { TEST_NAME: 'Chet', TEST_EMAIL: 'work@example.test' });
+  repo.commit('Someone else', 4, { TEST_NAME: 'Fern', TEST_EMAIL: 'fern@example.test' });
+  const out = join(repo.dir, '.cache', 'alias.json');
+  const result = spawnSync(process.execPath, [cli, repo.dir, '--alias', ' chet = Chet Singh ', '--out', out], { env: gitEnv, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const history = JSON.parse(await readFile(out, 'utf8'));
+  assert.deepEqual(history.authors.map((/** @type {{ name: string, commits: number }} */ a) => [a.name, a.commits]), [['Chet Singh', 3], ['Fern', 1]]);
+  const bad = spawnSync(process.execPath, [cli, repo.dir, '--alias', 'Chet', '--out', out], { env: gitEnv, encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /--alias expects/);
+});
+
 test('CLI reports an empty repository, a non-repository and a missing Git executable', async (t) => {
   const { dir } = await makeRepo(t);
   const other = await mkdtemp(join(tmpdir(), 'constellate-not-a-repo-'));

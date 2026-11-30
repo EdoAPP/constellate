@@ -16,7 +16,7 @@ Chart several repos side by side as one sky, one hemisphere each, with comets cr
 node bin/constellate.js ~/code/api ~/code/web --name "Our sky"
 ```
 
-Options: `--out sky.json` writes the history and exits. `--since 2025-01-01`, `--max-commits 2000` and `--exclude vendor/` (which you can repeat) narrow the history. `--port` and `--no-open` control the server.
+Options: `--out sky.json` writes the history and exits. `--since 2025-01-01`, `--max-commits 2000` and `--exclude vendor/` (which you can repeat) narrow the history. `--alias "Jo=Jo Smith"` (which you can repeat) treats two author names as one person, for people who committed from different emails; authors sharing an email are already folded. `--port` and `--no-open` control the server.
 
 ## Keys
 

@@ -15,6 +15,7 @@ Chart a Git repository's history. The default repo is the current directory.
 Pass several repos to chart them side by side as one sky, one hemisphere each.
 
   --name <name>       Name the sky (default: the repo names joined with " & ")
+  --alias <a=b>       Chart author name a as the same person as b, shown as b (repeatable)
   --out <file>        Write history JSON and exit
   --since <date>      Include commits since a Git date or time
   --max-commits <n>   Keep only the newest n commits of each repo
@@ -32,6 +33,15 @@ function readNumber(value, flag, max = Number.MAX_SAFE_INTEGER) {
     throw new Error(`${flag} expects a whole number from 0 to ${max}.`);
   }
   return number;
+}
+
+/** @param {string} value @returns {[string, string]} */
+function readAlias(value) {
+  const at = value.indexOf('=');
+  const from = value.slice(0, at).trim();
+  const to = value.slice(at + 1).trim();
+  if (at === -1 || !from || !to) throw new Error('--alias expects "name=display name".');
+  return [from, to];
 }
 
 /** @param {string} url */
@@ -74,6 +84,7 @@ async function main() {
       exclude: { type: 'string', multiple: true },
       port: { type: 'string' },
       'no-open': { type: 'boolean' },
+      alias: { type: 'string', multiple: true },
       help: { type: 'boolean' },
     },
   });
@@ -85,7 +96,7 @@ async function main() {
   const port = readNumber(values.port, '--port', 65535);
   const dirs = positionals.length ? positionals : ['.'];
   const histories = await extractHistories(dirs, {
-    since: values.since, maxCommits, exclude: values.exclude,
+    since: values.since, maxCommits, exclude: values.exclude, aliases: (values.alias ?? []).map(readAlias),
   });
   const history = combineHistories(histories, { name: values.name });
   const problems = validateHistory(history);

@@ -3,9 +3,10 @@ import { preferredSpelling } from '../../web/core/combine.js';
 
 /**
  * @param {Iterable<Pick<import('./log.js').LogCommit, 'name' | 'email'>>} commits In chart order, with display-safe names
+ * @param {[string, string][]} [aliases] [name, display name] pairs naming the same person; the display name wins
  * @returns {Map<string, string>} name spelling → preferred name for the person
  */
-export function resolvePeople(commits) {
+export function resolvePeople(commits, aliases = []) {
   /** @type {Map<string, string>} */
   const byEmail = new Map();
   /** @type {Map<string, string>} */
@@ -40,6 +41,15 @@ export function resolvePeople(commits) {
     }
   }
 
+  /** @type {Map<string, string>} */
+  const chosen = new Map();
+  for (const [alias, display] of aliases) {
+    const root = find(alias.toLowerCase());
+    const otherRoot = find(display.toLowerCase());
+    if (root !== otherRoot) parents.set(root, otherRoot);
+    chosen.set(display.toLowerCase(), display);
+  }
+
   /** @type {Map<string, Map<string, number>>} */
   const byPerson = new Map();
   for (const [name, count] of spellings) {
@@ -54,8 +64,11 @@ export function resolvePeople(commits) {
 
   /** @type {Map<string, string>} */
   const names = new Map();
-  for (const seen of byPerson.values()) {
-    const preferred = preferredSpelling(seen);
+  /** @type {Map<string, string>} */
+  const chosenByRoot = new Map();
+  for (const [key, display] of chosen) chosenByRoot.set(find(key), display);
+  for (const [root, seen] of byPerson) {
+    const preferred = chosenByRoot.get(root) ?? preferredSpelling(seen);
     for (const name of seen.keys()) names.set(name, preferred);
   }
   return names;

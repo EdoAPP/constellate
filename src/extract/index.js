@@ -18,6 +18,7 @@ const CHANGE_KINDS = { A: 'A', M: 'M', D: 'D', R: 'R', C: 'A', T: 'M' };
  * @property {number} [maxCommits]   keep only the newest N commits
  * @property {string[]} [exclude]    path prefixes to drop entirely, e.g. ["vendor/", "pnpm-lock.yaml"]
  * @property {(progress: { commits: number }) => void} [onProgress]
+ * @property {[string, string][]} [aliases]  [name, display name] pairs naming the same person, across all repos
  */
 
 /**
@@ -44,7 +45,7 @@ export async function extractHistories(repoDirs, options = {}) {
   }
   const repos = await Promise.all(repoDirs.map((dir) => readRepo(dir, options)));
   const commits = repos.flatMap((r) => r.commits).sort((a, b) => a.at - b.at);
-  const names = resolvePeople(commits);
+  const names = resolvePeople(commits, options.aliases);
   return repos.map(({ repo, commits }) => buildHistory(repo, commits, names));
 }
 
