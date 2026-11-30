@@ -122,7 +122,14 @@ export function playTone(ctx, destination, tone, at, pan, level) {
   filter.frequency.value = tone.cutoff;
   filter.Q.value = 0.4;
   const panner = ctx.createStereoPanner();
-  panner.pan.value = Math.max(-1, Math.min(1, pan * 0.8));
+  const clampPan = (/** @type {number} */ p) => Math.max(-1, Math.min(1, p * 0.8));
+  const glideTime = tone.glideTime ?? 0.16;
+  if (tone.sweep) {
+    panner.pan.setValueAtTime(clampPan(tone.sweep[0]), start);
+    panner.pan.linearRampToValueAtTime(clampPan(tone.sweep[1]), start + Math.max(glideTime, tone.attack) + 0.2);
+  } else {
+    panner.pan.value = clampPan(pan);
+  }
   filter.connect(out);
   out.connect(panner);
   panner.connect(destination);
@@ -135,7 +142,7 @@ export function playTone(ctx, destination, tone, at, pan, level) {
     if (freq >= nyquistSafe) return;
     const osc = ctx.createOscillator();
     osc.frequency.setValueAtTime(freq * tone.glide, start);
-    if (tone.glide !== 1) osc.frequency.exponentialRampToValueAtTime(freq, start + 0.16);
+    if (tone.glide !== 1) osc.frequency.exponentialRampToValueAtTime(freq, start + glideTime);
     const g = ctx.createGain();
     g.gain.setValueAtTime(amp, start);
     g.gain.setTargetAtTime(0, start + tone.attack, tone.duration / (7 * (1 + 0.9 * k)));
@@ -147,7 +154,7 @@ export function playTone(ctx, destination, tone, at, pan, level) {
     const mod = ctx.createOscillator();
     const modFreq = tone.freq * tone.timbre.fmRatio;
     mod.frequency.setValueAtTime(modFreq * tone.glide, start);
-    if (tone.glide !== 1) mod.frequency.exponentialRampToValueAtTime(modFreq, start + 0.16);
+    if (tone.glide !== 1) mod.frequency.exponentialRampToValueAtTime(modFreq, start + glideTime);
     const depth = ctx.createGain();
     depth.gain.setValueAtTime(tone.timbre.fmIndex * modFreq, start);
     depth.gain.setTargetAtTime(0, start, 0.35);
@@ -204,26 +211,60 @@ export function playTone(ctx, destination, tone, at, pan, level) {
  * @param {BaseAudioContext} ctx
  * @param {AudioNode} destination
  */
-export function createPad(ctx, destination) {
+/** @typedef {[number, OscillatorType, number, number]} PadLayer  freq, type, detune cents, gain */
+
+/** The single-repo drone, and realm 0's on a combined sky: D2 twice, A2 and D3. */
+/** @type {PadLayer[]} */
+export const TONIC_PAD = [
+  [TONIC_HZ / 2, 'sawtooth', -6, 0.55],
+  [TONIC_HZ / 2, 'triangle', 5, 0.7],
+  [(TONIC_HZ * 3) / 4, 'sawtooth', 4, 0.35],
+  [TONIC_HZ, 'triangle', -3, 0.4],
+];
+
+/**
+ * A pad centred on another scale degree: the same shape as TONIC_PAD a few steps away (B2, F♯3, B3 for realm 1).
+ * @param {number} centre  scale degree
+ * @returns {PadLayer[]}
+ */
+export function padAround(centre) {
+  if (centre === 0) return TONIC_PAD;
+  const root = pitch(centre, -1) < 90 ? pitch(centre, 0) : pitch(centre, -1);
+  return [
+    [root, 'sawtooth', -6, 0.55],
+    [root, 'triangle', 5, 0.7],
+    [root * 1.5, 'sawtooth', 4, 0.35],
+    [root * 2, 'triangle', -3, 0.4],
+  ];
+}
+
+/**
+ * @param {BaseAudioContext} ctx
+ * @param {AudioNode} destination
+ * @param {{ layers?: PadLayer[], pan?: number, level?: number, colourBase?: number }} [options]
+ *   pan: 0 adds no panner; level scales the whole pad; colourBase is the register of the colour tone
+ */
+export function createPad(ctx, destination, options = {}) {
+  const { layers = TONIC_PAD, pan = 0, level: scale = 1, colourBase = 0 } = options;
   const gate = ctx.createGain();
   gate.gain.value = 0;
   const level = ctx.createGain();
-  level.gain.value = 0.05;
+  level.gain.value = 0.05 * scale;
   const filter = ctx.createBiquadFilter();
   filter.type = 'lowpass';
   filter.frequency.value = 320;
   filter.Q.value = 0.7;
   filter.connect(level);
   level.connect(gate);
-  gate.connect(destination);
+  if (pan !== 0) {
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = pan;
+    gate.connect(panner);
+    panner.connect(destination);
+  } else {
+    gate.connect(destination);
+  }
 
-  /** @type {[number, OscillatorType, number, number][]} freq, type, detune cents, gain */
-  const layers = [
-    [TONIC_HZ / 2, 'sawtooth', -6, 0.55],
-    [TONIC_HZ / 2, 'triangle', 5, 0.7],
-    [(TONIC_HZ * 3) / 4, 'sawtooth', 4, 0.35],
-    [TONIC_HZ, 'triangle', -3, 0.4],
-  ];
   /** @type {OscillatorNode[]} */
   const oscillators = [];
   for (const [freq, type, detune, gain] of layers) {
@@ -239,7 +280,7 @@ export function createPad(ctx, destination) {
   }
   const colour = ctx.createOscillator();
   colour.type = 'triangle';
-  colour.frequency.value = pitch(2, 0);
+  colour.frequency.value = pitch(2, colourBase);
   const colourGain = ctx.createGain();
   colourGain.gain.value = 0.22;
   colour.connect(colourGain);
@@ -283,7 +324,7 @@ export function createPad(ctx, destination) {
      * @param {number} t
      */
     setEnergy(energy, t) {
-      level.gain.setTargetAtTime(0.045 + 0.085 * energy, t, 1.2);
+      level.gain.setTargetAtTime(scale * (0.045 + 0.085 * energy), t, 1.2);
       filter.frequency.setTargetAtTime(260 + 1000 * energy, t, 1.5);
     },
     /**
@@ -291,7 +332,7 @@ export function createPad(ctx, destination) {
      * @param {number} t
      */
     setColour(degree, t) {
-      colour.frequency.setTargetAtTime(pitch(degree, 0), t, 2.5);
+      colour.frequency.setTargetAtTime(pitch(degree, colourBase), t, 2.5);
     },
     /** @param {number} t */
     stop(t) {
