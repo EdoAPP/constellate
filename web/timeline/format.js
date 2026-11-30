@@ -70,9 +70,16 @@ export function formatCounter(index, total) {
   return `commit ${formatInt(index)} of ${formatInt(total)}`;
 }
 
-/** "Week of 3 Mar 2025 · 41 commits" @param {number} weekStart @param {number} commits */
-export function formatWeek(weekStart, commits) {
-  return `Week of ${formatShortDate(weekStart)} · ${formatCount(commits, 'commit')}`;
+/**
+ * "Week of 3 Mar 2025 · 41 commits", and on a combined sky "… (fms 30 · fms-frontend 11)", leaving out repositories with none.
+ * @param {number} weekStart
+ * @param {number} commits
+ * @param {{ name: string, count: number }[]} [breakdown]
+ */
+export function formatWeek(weekStart, commits, breakdown) {
+  const line = `Week of ${formatShortDate(weekStart)} · ${formatCount(commits, 'commit')}`;
+  const parts = (breakdown ?? []).filter((part) => part.count > 0).map((part) => `${part.name} ${formatInt(part.count)}`);
+  return parts.length ? `${line} (${parts.join(' · ')})` : line;
 }
 
 /** "0.25×", "1×", "8×" @param {number} multiplier */

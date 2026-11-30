@@ -126,6 +126,7 @@
   -webkit-user-select: none;
   border-radius: 10px;
 }
+.tl-bar.is-combined .tl-scrub { height: 66px; }
 .tl-scrub-canvas {
   position: absolute;
   inset: 0;
@@ -143,6 +144,7 @@
   font-size: 11px;
   letter-spacing: 0.03em;
   white-space: nowrap;
+  max-width: calc(100vw - 16px);
   color: var(--parchment);
   background: rgba(8, 12, 28, 0.92);
   border: 1px solid var(--panel-edge);
@@ -355,9 +357,11 @@
 .intro-card > * { margin: 0; animation: tl-rise 1.2s var(--ease-out) both; }
 .intro-eyebrow { animation-delay: 0.1s; }
 .intro-title { animation-delay: 0.22s; }
+.intro-realms { animation-delay: 0.32s; }
 .intro-range { animation-delay: 0.4s; }
 .intro-ornament { animation-delay: 0.5s; }
 .intro-stats { animation-delay: 0.6s; }
+.intro-stats-realms { animation-delay: 0.68s; }
 .intro-begin { animation-delay: 0.85s; }
 .intro-note { animation-delay: 1s; }
 .intro-silent { animation-delay: 1.05s; }
@@ -383,6 +387,40 @@
   color: var(--parchment);
   text-shadow: 0 0 60px rgba(168, 197, 255, 0.18);
 }
+
+/* two or more repositories: names that never split mid-name, joined by a gold italic ampersand */
+.intro-title.is-pair {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  column-gap: 0.22em;
+  text-wrap: balance;
+}
+.intro-realm {
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-decoration-color: color-mix(in srgb, var(--tint) 62%, transparent);
+  text-underline-offset: 0.14em;
+  text-decoration-skip-ink: none;
+}
+.intro-amp {
+  font-style: italic;
+  font-weight: 400;
+  color: var(--gold);
+  text-shadow: 0 0 40px rgba(233, 196, 106, 0.3);
+}
+.intro-realms {
+  margin-top: 0.7em;
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: clamp(18px, 2.2vw, 26px);
+  color: var(--parchment-2);
+}
+.intro-tinted { color: var(--tint); }
+.intro-stats-realms { margin-top: 8px; font-size: clamp(10px, 1.1vw, 12px); color: var(--parchment-3); }
+.intro-stats-realms .intro-tinted { color: color-mix(in srgb, var(--tint) 78%, var(--parchment-2)); }
 
 .intro-range {
   margin-top: 0.5em;
@@ -472,7 +510,9 @@
   }
   .tl-left { grid-area: left; gap: 12px; }
   .tl-right { grid-area: right; gap: 0; }
-  .tl-scrub { grid-area: scrub; height: 40px; }
+  .tl-scrub,
+  .tl-bar.is-combined .tl-scrub { grid-area: scrub; height: 40px; }
+  .tl-tip { white-space: normal; width: max-content; }
   .tl-when { width: auto; }
   .tl-date { font-size: 21px; }
   .tl-count { font-size: 10px; margin-top: 3px; }

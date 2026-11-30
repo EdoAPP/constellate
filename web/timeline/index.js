@@ -7,6 +7,7 @@ import { createPlayIcon, icons } from './icons.js';
 import { mountIntro } from './intro.js';
 import { bindKeyboard } from './keys.js';
 import { mountNotes } from './notes.js';
+import { isCombined } from './realms.js';
 import { mountScrubber } from './scrubber.js';
 import { mountShortcuts } from './shortcuts.js';
 import { cycleSpeed, nearestSpeed, speedFor, stepSpeed } from './speed.js';
@@ -42,6 +43,7 @@ export function mountTimeline({ root, intro, history, player, sky, sound }) {
   const bar = el('div', 'tl-bar');
   bar.setAttribute('role', 'group');
   bar.setAttribute('aria-label', 'Playback controls');
+  bar.classList.toggle('is-combined', isCombined(history));
 
   const left = el('div', 'tl-left');
   const playButton = el('button', 'tl-play', { type: 'button' });
