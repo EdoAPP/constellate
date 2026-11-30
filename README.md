@@ -10,6 +10,21 @@ pnpm dev                                  # the demo sky, from a made-up repo
 node bin/constellate.js ~/code/some-repo  # your own sky
 ```
 
+Options: `--out sky.json` writes the history and exits. `--since 2025-01-01`, `--max-commits 2000` and `--exclude vendor/` (which you can repeat) narrow the history. `--port` and `--no-open` control the server.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| Space | Play / pause |
+| ← → | Step one commit (hold Shift to jump 30 days) |
+| ↑ ↓ or + − | Speed up or slow down |
+| Home / End | Jump to the start or the end |
+| M | Mute or unmute |
+| P | Save a postcard (a 3000×2000 PNG) |
+| F | Full screen |
+| ? | Show all shortcuts |
+
 ## How it works
 
 - `bin/constellate.js` reads `git log` into one JSON history (no emails), serves `web/` and opens your browser.
@@ -17,6 +32,6 @@ node bin/constellate.js ~/code/some-repo  # your own sky
   - `history.js`: the shape of the history data.
   - `sky-map.js`: which directory sits where on the sky.
   - `player.js`: the playback clock.
-- `web/sky/` draws the sky, `web/sound/` makes the music and `web/timeline/` holds the controls.
+- `web/sky/` draws the sky, `web/sound/` makes the music (all synthesized; open `/sound/lab.html` to render it offline) and `web/timeline/` holds the controls.
 
 Nothing leaves your machine. The page loads nothing from the network except Google Fonts.
