@@ -1,7 +1,7 @@
 {
   "name": "constellate",
   "version": "0.1.0",
-  "description": "Your git history, charted as a night sky — with music.",
+  "description": "Your git history, charted as a night sky \u2014 with music.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "dev": "node scripts/dev.js",
     "fixture": "node scripts/make-fixture.js",
     "fixture:large": "node scripts/make-fixture.js --commits 14000 --seed 11 --name nebula --out .cache/large.json",
+    "fixture:pair": "node scripts/make-fixture.js --commits 600 --seed 13 --name aurora-web --out .cache/aurora-web.json && node scripts/combine.js web/fixtures/demo.json .cache/aurora-web.json --out web/fixtures/pair.json",
     "test": "node --test \"test/**/*.test.js\"",
     "typecheck": "tsc -p tsconfig.json",
     "check": "pnpm typecheck && pnpm test"

@@ -10,6 +10,12 @@ pnpm dev                                  # the demo sky, from a made-up repo
 node bin/constellate.js ~/code/some-repo  # your own sky
 ```
 
+Chart several repos side by side as one sky, one hemisphere each, with comets crossing between them when someone works in both:
+
+```sh
+node bin/constellate.js ~/code/api ~/code/web --name "Our sky"
+```
+
 Options: `--out sky.json` writes the history and exits. `--since 2025-01-01`, `--max-commits 2000` and `--exclude vendor/` (which you can repeat) narrow the history. `--port` and `--no-open` control the server.
 
 ## Keys
@@ -30,6 +36,7 @@ Options: `--out sky.json` writes the history and exits. `--since 2025-01-01`, `-
 - `bin/constellate.js` reads `git log` into one JSON history (no emails), serves `web/` and opens your browser.
 - `web/core/` holds the contract that every other part depends on:
   - `history.js`: the shape of the history data.
+  - `combine.js`: how several repos become one sky.
   - `sky-map.js`: which directory sits where on the sky.
   - `player.js`: the playback clock.
 - `web/sky/` draws the sky, `web/sound/` makes the music (all synthesized; open `/sound/lab.html` to render it offline) and `web/timeline/` holds the controls.

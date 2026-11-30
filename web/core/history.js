@@ -5,7 +5,10 @@
 /**
  * @typedef {object} RepoHistory
  * @property {1} version
- * @property {RepoMeta} repo
+ * @property {RepoMeta} repo        the sky itself: on a combined sky, its display name (e.g. "fms & fms-frontend")
+ *                                   with the first repository's head and branch
+ * @property {RepoMeta[]} [repos]    combined sky only (two or more repositories charted together): one entry per
+ *                                   repository, in chart order (left to right); FileNode.repo and Commit.repo index into it
  * @property {Author[]} authors   authors[i].id === i
  * @property {FileNode[]} files   files[i].id === i; one node per distinct path ever seen
  * @property {Commit[]} commits   ascending by `at`; ties keep git's order (oldest first)
@@ -13,7 +16,7 @@
 
 /**
  * @typedef {object} RepoMeta
- * @property {string} name         basename of the repo root, e.g. "fms"
+ * @property {string} name         basename of the repo root, e.g. "fms"; within `repos`, unique and free of "/"
  * @property {string} head         full sha of HEAD at extraction
  * @property {string} branch       current branch, or "HEAD" when detached
  * @property {number} generatedAt  unix seconds
@@ -30,21 +33,24 @@
 /**
  * @typedef {object} FileNode
  * @property {number} id
- * @property {string} path  repo-relative, forward slashes, no leading "./"
+ * @property {string} path  repo-relative, forward slashes, no leading "./"; on a combined sky prefixed with
+ *                          "<repos[repo].name>/", so `top` is the repository's name
  * @property {string} top   first path segment, or "." for files at the repo root
  * @property {string} dir   parent directory, or "." at the root
  * @property {string} ext   lowercased extension without the dot, "" when none ("Dockerfile" → "", ".env" → "")
+ * @property {number} [repo]  combined sky only: index into `repos`
  */
 
 /**
  * @typedef {object} Commit
- * @property {string} sha        first 10 hex chars
+ * @property {string} sha        first 10 hex chars (unique within its repository)
  * @property {number} at         committer time, unix seconds
  * @property {number} author     Author.id
  * @property {string} subject    first line of the message, at most 120 chars
  * @property {number | null} pr  from "(#123)" or "Merge pull request #123" in the subject, else null
  * @property {Change[]} changes  empty only when git reports no file changes (e.g. --allow-empty); a commit whose
- *   changes were all excluded is dropped rather than kept empty
+ *   changes were all excluded is dropped rather than kept empty; every change's files belong to the commit's repository
+ * @property {number} [repo]     combined sky only: index into `repos`
  */
 
 /**
@@ -100,7 +106,22 @@ export function validateHistory(value) {
   for (const key of ['authors', 'files', 'commits']) {
     if (!Array.isArray(h[key])) report(`${key} must be an array`);
   }
+  const repos = h.repos;
+  if (repos !== undefined) {
+    if (!Array.isArray(repos) || repos.length < 2) {
+      report('repos, when present, must list at least two repositories');
+    } else {
+      const names = new Set();
+      for (const [i, r] of repos.entries()) {
+        if (!r || typeof r.name !== 'string' || r.name === '' || r.name.includes('/') || names.has(r.name)) {
+          report(`repos[${i}].name must be a unique, non-empty name without "/"`);
+        }
+        names.add(r?.name);
+      }
+    }
+  }
   if (problems.length) return problems;
+  const combined = repos !== undefined;
 
   for (const [i, a] of h.authors.entries()) {
     if (a.id !== i && report(`authors[${i}].id must equal its index`)) return problems;
@@ -115,6 +136,9 @@ export function validateHistory(value) {
       continue;
     }
     if (seenPaths.has(f.path) && report(`files[${i}].path "${f.path}" is duplicated`)) return problems;
+    if (combined ? !repos[f.repo] || !f.path.startsWith(`${repos[f.repo].name}/`) : f.repo !== undefined) {
+      if (report(`files[${i}].repo must be set and match its path prefix exactly when repos is present`)) return problems;
+    }
     seenPaths.add(f.path);
     const d = describePath(f.path);
     if ((f.top !== d.top || f.dir !== d.dir || f.ext !== d.ext) && report(`files[${i}] top/dir/ext must match describePath("${f.path}")`)) return problems;
@@ -133,6 +157,7 @@ export function validateHistory(value) {
     }
     if ((typeof c.subject !== 'string' || c.subject.length > SUBJECT_MAX) && report(`commits[${i}].subject must be a string of at most ${SUBJECT_MAX} chars`)) return problems;
     if (c.pr !== null && !Number.isInteger(c.pr) && report(`commits[${i}].pr must be an integer or null`)) return problems;
+    if ((combined ? !Number.isInteger(c.repo) || !repos[c.repo] : c.repo !== undefined) && report(`commits[${i}].repo must be set exactly when repos is present`)) return problems;
     if (!Array.isArray(c.changes)) {
       if (report(`commits[${i}].changes must be an array`)) return problems;
       continue;
@@ -144,6 +169,9 @@ export function validateHistory(value) {
       if ((!Number.isInteger(ch.add) || ch.add < 0 || !Number.isInteger(ch.del) || ch.del < 0) && report(`${where} add/del must be non-negative integers`)) return problems;
       if (ch.kind === 'R' ? !h.files[ch.from] : ch.from !== undefined) {
         if (report(`${where}.from must be set (and in range) exactly when kind is R`)) return problems;
+      }
+      if (combined && [ch.file, ch.from].some((id) => id !== undefined && h.files[id] && h.files[id].repo !== c.repo)) {
+        if (report(`${where} touches a file from another repository`)) return problems;
       }
     }
   }

@@ -29,12 +29,15 @@ test('splits a dominant top-level directory into its subdirectories, two levels 
   assert.equal(constellations[constellationOfFile[71]].key, 'apps');
   assert.equal(constellations[0].span, 0);
   assert.equal(panOf(constellations[0]), 0);
+  assert.ok(constellations.every((c) => c.realm === 0));
 });
 
 test('sectors cover the circle clockwise from north, larger groups wider', () => {
   const paths = [...Array.from({ length: 90 }, (_, i) => `a/f${i}`), ...Array.from({ length: 10 }, (_, i) => `b/f${i}`)];
-  const { constellations } = chartSky(historyOf(paths));
+  const { constellations, realms } = chartSky(historyOf(paths));
+  assert.deepEqual(realms, [{ id: 0, name: 't', files: 100, x: 0 }]);
   const [a, b] = constellations;
+  assert.equal(panOf(a), Math.cos(a.angle));
   assert.ok(Math.abs(a.span + b.span - 2 * Math.PI) < 1e-9);
   assert.ok(a.span > b.span);
   assert.ok(Math.cos(a.angle) > 0, 'the first sector starts at north and runs clockwise, into the east');

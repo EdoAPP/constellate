@@ -6,16 +6,19 @@ import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 import { extractHistory } from '../src/extract/index.js';
 import { serve } from '../src/serve.js';
+import { combineHistories } from '../web/core/combine.js';
 import { validateHistory } from '../web/core/history.js';
 
-const HELP = `Usage: constellate [repo] [options]
+const HELP = `Usage: constellate [repo...] [options]
 
 Chart a Git repository's history. The default repo is the current directory.
+Pass several repos to chart them side by side as one sky, one hemisphere each.
 
+  --name <name>       Name the sky (default: the repo names joined with " & ")
   --out <file>        Write history JSON and exit
   --since <date>      Include commits since a Git date or time
-  --max-commits <n>   Keep only the newest n commits
-  --exclude <prefix>  Skip paths with this prefix (repeatable)
+  --max-commits <n>   Keep only the newest n commits of each repo
+  --exclude <prefix>  Skip paths with this repo-relative prefix (repeatable)
   --port <n>          Set the starting port (default 4417)
   --no-open           Serve without opening the browser
   --help              Show this help
@@ -64,6 +67,7 @@ async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      name: { type: 'string' },
       out: { type: 'string' },
       since: { type: 'string' },
       'max-commits': { type: 'string' },
@@ -77,12 +81,13 @@ async function main() {
     console.error(HELP.trimEnd());
     return;
   }
-  if (positionals.length > 1) throw new Error('Pass one repository directory. See --help for usage.');
   const maxCommits = readNumber(values['max-commits'], '--max-commits');
   const port = readNumber(values.port, '--port', 65535);
-  const history = await extractHistory(positionals[0] ?? '.', {
+  const dirs = positionals.length ? positionals : ['.'];
+  const histories = await Promise.all(dirs.map((dir) => extractHistory(dir, {
     since: values.since, maxCommits, exclude: values.exclude,
-  });
+  })));
+  const history = combineHistories(histories, { name: values.name });
   const problems = validateHistory(history);
   if (problems.length) throw new Error(`The chart contains invalid history. ${problems[0]}`);
   const historyJson = JSON.stringify(history);

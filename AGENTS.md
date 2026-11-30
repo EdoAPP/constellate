@@ -6,6 +6,7 @@ Constellate turns a git repository's history into an animated, sonified star cha
 
 - `pnpm install` installs the dev-only tools: TypeScript and the Node types.
 - `pnpm dev [history.json]` serves the page with a history file, by default `web/fixtures/demo.json` (900 commits). It prints its URL; when port 4417 is taken it uses the next free port, and you can set `PORT=…` to choose one.
+- `web/fixtures/pair.json` is a combined two-repo sky (1,500 commits) for multi-repo work; `pnpm fixture:pair` regenerates it.
 - `pnpm fixture:large` writes `.cache/large.json` (14,000 commits and about 11,700 files) for performance work. Serve it with `pnpm dev .cache/large.json`.
 - `pnpm check` runs the typecheck (`tsc`, which checks the JSDoc in every `.js` file) and then the tests (`node --test "test/**/*.test.js"`). Run it before every commit.
 

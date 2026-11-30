@@ -186,6 +186,25 @@ test('CLI writes validated JSON and sends status to stderr', async (t) => {
   assert.deepEqual(validateHistory(history), []);
 });
 
+test('CLI charts several repositories as one named sky', async (t) => {
+  const first = await makeRepo(t);
+  const second = await makeRepo(t);
+  await first.put('api.txt', 'api\n');
+  first.commit('API', 1);
+  await second.put('web.txt', 'web\n');
+  second.commit('Web', 2, { TEST_NAME: 'alias one' });
+  const out = join(first.dir, '.cache', 'pair.json');
+  const result = spawnSync(process.execPath, [cli, first.dir, second.dir, '--name', 'Pair', '--out', out], {
+    env: gitEnv, encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Charting Pair — 2 commits · 1 person · 2 stars/);
+  const history = JSON.parse(await readFile(out, 'utf8'));
+  assert.deepEqual(validateHistory(history), []);
+  assert.deepEqual(history.commits.map((/** @type {{ repo: number }} */ c) => c.repo), [0, 1]);
+  assert.equal(history.repos.length, 2);
+});
+
 test('CLI reports an empty repository, a non-repository and a missing Git executable', async (t) => {
   const { dir } = await makeRepo(t);
   const other = await mkdtemp(join(tmpdir(), 'constellate-not-a-repo-'));
