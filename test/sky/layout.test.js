@@ -1,9 +1,10 @@
 // @ts-check
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { chartSky } from '../../web/core/sky-map.js';
 import { RADII, firstAppearance, layoutSky, wrapAngle } from '../../web/sky/layout.js';
-import { demoHistory, historyOf } from './fixtures.js';
+import { demoHistory, historyOf, pairHistory } from './fixtures.js';
 
 /** A lopsided repo: one huge, deeply nested app, a few mid-sized libraries and many tiny dot-directories. */
 function lopsided() {
@@ -18,7 +19,7 @@ function lopsided() {
   return historyOf(paths, [paths.map((p) => /** @type {['A', string, number, number]} */ (['A', p, 10, 0]))]);
 }
 
-for (const [name, make] of /** @type {const} */ ([['demo', demoHistory], ['lopsided', lopsided]])) {
+for (const [name, make] of /** @type {const} */ ([['demo', demoHistory], ['lopsided', lopsided], ['pair', pairHistory]])) {
   test(`${name}: layout is deterministic and every star sits inside its sector, within the ring`, () => {
     const history = make();
     const sky = chartSky(history);
@@ -32,6 +33,7 @@ for (const [name, make] of /** @type {const} */ ([['demo', demoHistory], ['lopsi
       assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(a.cell[id]) && a.cell[id] > 0, `star ${id} is a number`);
       const c = sky.constellations[sky.constellationOfFile[id]];
       const r = Math.hypot(x, y);
+      if (history.repos) assert.equal(c.realm, history.files[id].repo, `${history.files[id].path} lies in its own realm`);
       if (c.span === 0) {
         assert.ok(r <= RADII.pole, `${history.files[id].path} sits at the pole`);
         continue;
@@ -74,4 +76,11 @@ test('directories are indexed once each, and a cluster fills from its middle in 
   const cy = layout.y.reduce((s, v) => s + v, 0) / paths.length;
   const distance = (/** @type {number} */ id) => Math.hypot(layout.x[id] - cx, layout.y[id] - cy);
   assert.ok(distance(29) < distance(0), 'the first file sits nearer the middle than the last');
+});
+
+test('a single-repository layout is exactly what it was before combined skies', () => {
+  const history = demoHistory();
+  const layout = layoutSky(history, chartSky(history));
+  const hash = createHash('sha256').update(new Uint8Array(layout.x.buffer)).update(new Uint8Array(layout.y.buffer)).update(new Uint8Array(layout.cell.buffer)).digest('hex');
+  assert.equal(hash.slice(0, 16), 'e5c407df89c52de8');
 });

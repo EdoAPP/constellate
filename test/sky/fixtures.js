@@ -11,6 +11,11 @@ export function demoHistory() {
   return JSON.parse(readFileSync(new URL('../../web/fixtures/demo.json', import.meta.url), 'utf8'));
 }
 
+/** Two repositories charted together (aurora + aurora-web). @returns {RepoHistory} */
+export function pairHistory() {
+  return JSON.parse(readFileSync(new URL('../../web/fixtures/pair.json', import.meta.url), 'utf8'));
+}
+
 /**
  * Builds a history from paths and a list of commits, each a list of [kind, path, add, del, from?].
  * @param {string[]} paths
