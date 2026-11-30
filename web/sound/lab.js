@@ -75,6 +75,10 @@ export async function render(history, options = {}) {
     notes: engine.stats.notes,
     dropped: engine.stats.dropped,
     steals: engine.stats.steals,
+    notesByRealm: engine.stats.notesByRealm,
+    crossings: engine.stats.crossings,
+    chimes: engine.stats.chimes,
+    chimesPerMinute: Math.round((engine.stats.chimes / seconds) * 600) / 10,
     maxVoices: engine.stats.maxVoices,
     maxScheduledVoices,
     maxOnsetsPerSecond,
@@ -92,6 +96,7 @@ export function measure(buffer) {
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
   let peak = 0;
   let sum = 0;
+  const sides = channels.map(() => 0);
   let nan = 0;
   /** @type {number[]} */
   const perSecond = [];
@@ -113,6 +118,9 @@ export function measure(buffer) {
         s += v * v;
       }
     }
+    channels.forEach((data, c) => {
+      for (let i = start; i < end; i++) if (Number.isFinite(data[i])) sides[c] += data[i] * data[i];
+    });
     sum += s;
     peak = Math.max(peak, p);
     perSecond.push(db(Math.sqrt(s / ((end - start) * channels.length))));
@@ -121,6 +129,9 @@ export function measure(buffer) {
   return {
     peakDb: db(peak),
     rmsDb: db(Math.sqrt(sum / (buffer.length * channels.length))),
+    leftRmsDb: db(Math.sqrt(sides[0] / buffer.length)),
+    rightRmsDb: db(Math.sqrt((sides[1] ?? sides[0]) / buffer.length)),
+    balanceDb: Math.round((db(Math.sqrt((sides[1] ?? sides[0]) / buffer.length)) - db(Math.sqrt(sides[0] / buffer.length))) * 10) / 10,
     nan,
     rmsPerSecondDb: perSecond.map((v) => Math.round(v * 10) / 10),
     peakPerSecondDb: peakPerSecond.map((v) => Math.round(v * 10) / 10),
